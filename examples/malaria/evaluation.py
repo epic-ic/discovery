@@ -92,9 +92,11 @@ def ranked(rows: list[dict]) -> list[dict]:
 
 
 def differences(row: dict, reference: dict) -> tuple[tuple[float, float], ...]:
-    """`(difference, se)` from `reference` on each of `FOLDS`."""
-    vectors(row), vectors(reference)  # refuses a report that predates the vectors, by name
-    return tuple(compare(row["scores"], reference["scores"], RANKED_SPLIT, fold) for fold in FOLDS)
+    """`(difference, se)` from `reference` on each of `FOLDS`, Monte Carlo error included."""
+    for each in (row, reference):
+        vectors(each)  # refuses a report that predates the vectors, by name
+    found = tuple(compare(row["scores"], reference["scores"], RANKED_SPLIT, fold) for fold in FOLDS)
+    return found  # type: ignore[return-value]
 
 
 def verdict(difference: float, se: float) -> int:

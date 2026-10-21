@@ -11,13 +11,13 @@
 # go to `python -m examples.malaria`, e.g. `--warmup 400 --samples 400`.
 # A <round> is a path relative to the repository root, the same on both sides.
 #
-# MALARIA_HOST     SSH target (user@host)                [athapar@wpia-lxhn.hpc.dide.ic.ac.uk]
+# MALARIA_HOST     SSH target, [user@]host               [wpia-lxhn.hpc.dide.ic.ac.uk]
 # MALARIA_REMOTE   the checkout there, relative to ~     [code/discovery]
 # MALARIA_SBATCH   extra sbatch flags                    e.g. "--partition=x --mem=300G"
 # DRY_RUN=1        print the commands instead of running them
 set -euo pipefail
 
-host=${MALARIA_HOST:-athapar@wpia-lxhn.hpc.dide.ic.ac.uk}
+host=${MALARIA_HOST:-wpia-lxhn.hpc.dide.ic.ac.uk}
 remote=${MALARIA_REMOTE:-code/discovery}
 here=$(cd "$(dirname "$0")/../../.." && pwd)
 
@@ -54,7 +54,7 @@ case "${1:-}" in
         run rsync -az --exclude proposals "$host:$remote/$path/" "$here/$path/"
         ;;
     *)
-        sed -n '2,19p' "$0"
+        sed -n '2,/^[^#]/{/^#/s/^# \{0,1\}//p}' "$0"
         exit 2
         ;;
 esac

@@ -19,13 +19,25 @@ SLURM = Path(__file__).resolve().parents[1] / "examples" / "malaria" / "slurm"
 def remote(*args: str, **env: str) -> subprocess.CompletedProcess:
     return subprocess.run(
         ["bash", str(SLURM / "remote.sh"), *args],
-        capture_output=True, text=True, env=os.environ | {"DRY_RUN": "1"} | env, check=False,
+        capture_output=True,
+        text=True,
+        env=os.environ | {"DRY_RUN": "1"} | env,
+        check=False,
     )
 
 
 def test_submit_copies_the_proposals_up_and_sbatches_the_round_in_place():
-    done = remote("submit", "runs/beat/r01/", "--warmup", "400", "--samples", "400",
-                  MALARIA_HOST="head", MALARIA_REMOTE="work/discovery", MALARIA_SBATCH="--partition=big")
+    done = remote(
+        "submit",
+        "runs/beat/r01/",
+        "--warmup",
+        "400",
+        "--samples",
+        "400",
+        MALARIA_HOST="head",
+        MALARIA_REMOTE="work/discovery",
+        MALARIA_SBATCH="--partition=big",
+    )
     assert done.returncode == 0, done.stderr
     push, submit = done.stdout.strip().splitlines()
     assert push.startswith("rsync ") and "runs/beat/r01/proposals/ head:work/discovery/runs/beat/r01/proposals/" in push
@@ -57,7 +69,9 @@ def test_code_never_deletes_on_the_cluster():
 def test_the_batch_job_is_the_local_fit_with_the_nodes_cpus():
     done = subprocess.run(
         ["bash", str(SLURM / "fit.sbatch"), "runs/beat/r01", "--warmup", "400"],
-        capture_output=True, text=True, check=False,
+        capture_output=True,
+        text=True,
+        check=False,
         env=os.environ | {"PYTHON": "echo", "SLURM_CPUS_PER_TASK": "96", "SLURM_SUBMIT_DIR": str(SLURM)},
     )
     assert done.returncode == 0, done.stderr

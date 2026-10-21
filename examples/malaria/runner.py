@@ -75,10 +75,9 @@ def stamp_arviz() -> None:
     On its first import each day arviz writes `daily_warning.tmp` in a cache
     shared by every fit on the machine and renames it into place. Fits started
     together all write that one temporary file, and every rename after the first
-    finds it gone: a `FileNotFoundError` from an import, which is what failed two
-    of `runs/beat/codex-sol-r01`'s candidates without their models being run. A
-    stamp already reading today makes arviz skip the write, and a per-process
-    temporary name makes ours safe to race.
+    finds it gone: a `FileNotFoundError` from an import, failing a candidate
+    whose model never ran. A stamp already reading today makes arviz skip the
+    write, and a per-process temporary name makes ours safe to race.
     """
     import datetime
     from pathlib import Path
@@ -270,11 +269,9 @@ def fit(config: dict[str, Any]) -> dict[str, Any]:
         # kept -- jittered per chain, and at the prior median for the rest.
         # Shared starts keep candidates comparable with each other and with
         # msinf's own fits. The jitter is what lets chains find more than one
-        # mode: this posterior has several (the Dicko Doneguebougou EIR near 50
-        # or near 320, with the immunity parameters that go with each), NUTS
-        # does not cross between them, and chains that all start at one point
-        # all fall into one basin and report an r-hat of 1. The chains are then
-        # weighted by stacking (`combine_chains`), not counted.
+        # mode: NUTS does not cross between them, and chains that all start at
+        # one point fall into one basin and report an r-hat of 1. The chains
+        # are then weighted by stacking (`combine_chains`), not counted.
         init_strategy="griffin_jitter",
         prior_family=config["prior_family"],
         collect_warmup=True,

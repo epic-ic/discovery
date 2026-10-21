@@ -29,22 +29,16 @@ from pathlib import Path
 
 from examples.malaria import data, feedback
 from examples.malaria.__main__ import compare
-from examples.malaria.fit import scoring_of
 from examples.malaria.evaluation import METRICS, metrics, signed, verdict
+from examples.malaria.fit import scoring_of
 
 #: the folds a difference is shown on, in column order
 FOLDS = ("holdout", "train", "loo")
 
 
-def fit_of(directory: Path) -> dict:
-    """How a round was fitted, from `fit.json`; empty for a round that predates it."""
-    path = directory / "fit.json"
-    return json.loads(path.read_text()) if path.is_file() else {}
-
-
 def group(row: dict) -> str:
     """The rounds a row may be ranked against: same split, same budget, same scoring."""
-    meta = fit_of(row["round"])
+    meta = row["fit"]
     if not meta:
         return "unrecorded split and budget"
     scored = scoring_of(meta)
@@ -68,11 +62,11 @@ def cell(row: dict, reference: dict | None, fold: str) -> str:
 def table(rows: list[dict]) -> str:
     """One block per group: the incumbents first, then the candidates by training LOO lead."""
     reference = {row["round"]: row for row in rows if row["incumbent"] and row["ok"]}
-    lead = {id(row): found for row, found in feedback.ranked(rows)}
+    lead = {id(row): found[1] for row, found in feedback.ranked(rows) if found}
     blocks = []
     for name in sorted({group(row) for row in rows}):
         members = [row for row in rows if row["ok"] and group(row) == name]
-        members.sort(key=lambda row: (not row["incumbent"], -(lead.get(id(row)) or (0, float("-inf")))[1]))
+        members.sort(key=lambda row: (not row["incumbent"], -lead.get(id(row), float("-inf"))))
         head = f"{'candidate':>34} " + " ".join(f"{'d elpd/' + fold:>16}" for fold in FOLDS)
         head += " " + " ".join(f"{label:>8}" for label, *_ in METRICS)
         lines = [f"## {name}", head]
@@ -99,9 +93,8 @@ def promote(rows: list[dict], count: int, to: Path) -> Path:
     directory.mkdir(parents=True, exist_ok=True)
     for old in directory.glob("*.py"):
         old.unlink()
-    meta = json.loads((incumbent["round"] / "proposals" / "round.json").read_text()) if (
-        incumbent["round"] / "proposals" / "round.json"
-    ).is_file() else {}
+    drawn = incumbent["round"] / "proposals" / "round.json"
+    meta = json.loads(drawn.read_text()) if drawn.is_file() else {}
     start = meta.get("start", "griffin")
     (directory / f"0000-{start}.py").write_text(incumbent["source"])
     for index, row in enumerate(chosen, 1):
@@ -135,8 +128,10 @@ def main(argv: list[str] | None = None) -> int:
         split = data.label(feedback.KIND, settings.holdout_seed, settings.n_studies)
         written = promote(feedback.candidates(settings.paths, split), settings.promote, settings.to)
         print(f"\npromoted: {written}")
-        print(f"fit it with: uv run python -m examples.malaria --proposals {written} --out {settings.to} "
-              "--warmup 400 --samples 400")
+        print(
+            f"fit it with: uv run python -m examples.malaria --proposals {written} --out {settings.to} "
+            "--warmup 400 --samples 400"
+        )
     return 0
 
 

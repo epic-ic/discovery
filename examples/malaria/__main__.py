@@ -91,9 +91,8 @@ RANK = "posterior.study.elpd_holdout"
 #: so a candidate that is much more expensive to solve gets killed rather than
 #: silently taking the run's whole afternoon.
 #:
-#: Measured, not guessed: Griffin at 150 + 150 x 4 chains took 136 minutes of
-#: MCMC on a 20-core laptop that was doing other work (runs/beat/r00). A
-#: dedicated cluster core is faster, which only makes the timeout generous.
+#: Measured rather than guessed: Griffin's fit at the screening budget, rounded
+#: up. A dedicated cluster core is faster, which only makes the timeout generous.
 FIT_MINUTES = 140.0
 
 #: how much longer than `FIT_MINUTES x splits` a candidate may take before it is
@@ -523,7 +522,7 @@ def table(evaluations, origin: dict[int, str], starts: set[int], splits: tuple[s
     return "\n".join(lines)
 
 
-def fitted(settings: argparse.Namespace, splits: tuple[str, ...], budget: Budget) -> Path:
+def fit_record(settings: argparse.Namespace, splits: tuple[str, ...], budget: Budget) -> Path:
     """Write down how the round beside it was fitted, as `fit.json`.
 
     The report says what each candidate scored and not under what, and two rounds
@@ -702,7 +701,7 @@ async def main(argv: list[str] | None = None) -> int:
     )
 
     report = write(evaluations, settings.out / "report.jsonl")
-    fitted(settings, splits, budget)
+    fit_record(settings, splits, budget)
     print(f"\n{table(evaluations, origin, starts, splits)}\n\n* the models the search started from")
     print(f"report: {report}")
     return 0

@@ -48,13 +48,14 @@ import pandas as pd
 from discovery import report
 from discovery.model import Model
 
-from examples.malaria.__main__ import compare
+from examples.malaria import data
+from examples.malaria.__main__ import RANKED_SPLIT, compare
 from examples.malaria.fit import SCORING, scoring_of
 from examples.malaria.initial import STARTS
 from examples.malaria.sweep import flatten
 
 #: the split every round in this example is fitted and scored under
-KIND = "study"
+KIND = RANKED_SPLIT
 
 #: the only numbers an agent is shown, as `posterior.<key>` -- an allowlist, so a
 #: metric added to the runner later stays out of the pack until it is added here.
@@ -126,10 +127,10 @@ def finished(paths) -> list[Path]:
     return sorted(found)
 
 
-def split_of(directory: Path) -> str | None:
-    """The split a round was fitted under, as `data.label` spells it."""
-    meta = directory / "fit.json"
-    return json.loads(meta.read_text()).get("split") if meta.is_file() else None
+def fit_of(directory: Path) -> dict:
+    """How a round was fitted, from its `fit.json`; empty for a round that predates it."""
+    path = directory / "fit.json"
+    return json.loads(path.read_text()) if path.is_file() else {}
 
 
 def candidates(paths, split: str | None = None) -> list[dict]:
@@ -142,17 +143,21 @@ def candidates(paths, split: str | None = None) -> list[dict]:
     """
     rows = []
     for directory in finished(paths):
-        if split is not None and split_of(directory) != split:
-            print(f"  feedback: skipping {directory}, fitted under {split_of(directory) or 'an unrecorded split'}")
+        meta = fit_of(directory)
+        if split is not None and meta.get("split") != split:
+            print(f"  feedback: skipping {directory}, fitted under {meta.get('split') or 'an unrecorded split'}")
             continue
-        if split is not None and scoring_of(json.loads((directory / "fit.json").read_text())) != SCORING:
-            print(f"  feedback: skipping {directory}, scored before {SCORING}; "
-                  f"`python -m examples.malaria.rescore {directory}` brings it up to date")
+        if split is not None and scoring_of(meta) != SCORING:
+            print(
+                f"  feedback: skipping {directory}, scored before {SCORING}; "
+                f"`python -m examples.malaria.rescore {directory}` brings it up to date"
+            )
             continue
         for record in report.read(directory / "report.jsonl"):
             rows.append(
                 {
                     "round": directory,
+                    "fit": meta,
                     "label": f"{directory.parent.name}/{directory.name}",
                     "index": record["index"],
                     "ok": record["ok"],
@@ -269,10 +274,9 @@ def mixing(samples: Path, frame: pd.DataFrame, weights=None, threshold: float = 
     """The training sites whose EIR the chains disagree about, one line each.
 
     A site whose curves fit about equally well at two transmission levels
-    leaves its chains in two modes -- Griffin puts Dicko Doneguebougou near 50
-    or near 320 -- and NUTS does not cross between them. Each chain's weight in
-    the scored predictive is shown beside its EIR. Named from `fitted_train`, so
-    a held-out site, which has no training row, never is.
+    leaves its chains in two modes, and NUTS does not cross between them. Each
+    chain's weight in the scored predictive is shown beside its EIR. Named from
+    `fitted_train`, so a held-out site, which has no training row, never is.
     """
     from numpyro.diagnostics import split_gelman_rubin
 
@@ -285,12 +289,13 @@ def mixing(samples: Path, frame: pd.DataFrame, weights=None, threshold: float = 
     for site in np.argsort(-rhat):
         if rhat[site] <= threshold or site not in names.index:
             continue
-        medians = np.exp(np.median(draws[:, :, site], axis=1))
-        by_chain = ", ".join(
-            f"{m:.0f}" if weights is None else f"{m:.0f} ({w:.2f})" for m, w in zip(medians, weights or medians)
-        )
+        cells = [f"{eir:.0f}" for eir in np.exp(np.median(draws[:, :, site], axis=1))]
+        if weights is not None:
+            cells = [f"{cell} ({weight:.2f})" for cell, weight in zip(cells, weights)]
         row = names.loc[site]
-        lines.append(f"- {row['site_name']} ({row['reference']}): r-hat {rhat[site]:.2f}, annual EIR by chain {by_chain}")
+        lines.append(
+            f"- {row['site_name']} ({row['reference']}): r-hat {rhat[site]:.2f}, annual EIR by chain {', '.join(cells)}"
+        )
     return "\n".join(lines)
 
 
@@ -339,18 +344,20 @@ def residuals(frame: pd.DataFrame) -> str:
     return (
         "\n\n".join(
             [
-                ("Mean observed rate beside the mean fitted rate with each row's own study effect "
-                 "(`fitted`, as the fit inferred it from that study's rows) and their ratio `obs/fit`: "
-                 "away from 1 within an age band is misfit the mechanism is responsible for. Then, "
-                 "against the predictive a new study faces -- study effect redrawn -- the mean "
-                 "predictive median, the share of rows outside its 90% interval (0.10 if calibrated) "
-                 "and mean PIT (0.5 if unbiased; above 0.5 means the model predicts too low). Those "
-                 "three include between-study spread every candidate shares, so read a study's "
-                 "offset there as mostly its study effect."
-                 if own
-                 else "Mean observed vs mean predictive median, the share of rows outside the 90% "
-                 "predictive interval (0.10 if calibrated), and mean PIT (0.5 if unbiased; "
-                 "above 0.5 means the model predicts too low)."),
+                (
+                    "Mean observed rate beside the mean fitted rate with each row's own study effect "
+                    "(`fitted`, as the fit inferred it from that study's rows) and their ratio `obs/fit`: "
+                    "away from 1 within an age band is misfit the mechanism is responsible for. Then, "
+                    "against the predictive a new study faces -- study effect redrawn -- the mean "
+                    "predictive median, the share of rows outside its 90% interval (0.10 if calibrated) "
+                    "and mean PIT (0.5 if unbiased; above 0.5 means the model predicts too low). Those "
+                    "three include between-study spread every candidate shares, so read a study's "
+                    "offset there as mostly its study effect."
+                    if own
+                    else "Mean observed vs mean predictive median, the share of rows outside the 90% "
+                    "predictive interval (0.10 if calibrated), and mean PIT (0.5 if unbiased; "
+                    "above 0.5 means the model predicts too low)."
+                ),
                 "By stream and age band:\n" + summary(["stream", "band"]),
                 "By study:\n" + summary(["stream", "reference"]),
                 "Rows furthest into a tail of their predictive:\n"
@@ -480,14 +487,15 @@ FEEDBACK = """\
 # What earlier rounds found
 
 {rounds} round(s) fitted so far: {fitted} models scored, the incumbent's fits
-included, and {failed} failed a gate or the fit. Every number here comes from the **training rows** -- the rows you
-can see in `data/`. The held-out rows that decide the ranking are not described
-anywhere in this directory, by design.
+included, and {failed} failed a gate or the fit. Every number here comes from
+the **training rows** -- the rows you can see in `data/`. The held-out rows that
+decide the ranking are not described anywhere in this directory, by design.
 
 ## The best candidates so far
 
-Ranked by {score} on the training units, as a paired difference over the
-incumbent (Griffin) fitted in the same round, in nats, +- its standard error.
+Ranked on the training units by {score},
+as a paired difference over the incumbent (Griffin) fitted in the same round, in
+nats, +- its standard error.
 More is better; a lead under about twice its error is not a lead. The error
 includes how much each score moves with which chains happened to run, not only
 which units were drawn. `unid` counts parameters the data did not move from
@@ -496,11 +504,11 @@ their prior. {directories}
 Leave-one-out here leaves a unit out given the rest of its study, which is what
 removing one unit from this likelihood means: a study's effect is shared by its
 units and the others still inform it. Chains are not pooled. This posterior has
-modes that NUTS does not cross -- the incumbent's chains split between two
-transmission levels at one site -- so `rhat` above 1.1 says the model has more
-than one way to fit these rows, not that it was fitted badly. Each chain's
-draws are scored on their own and the chains weighted by stacking on the
-training rows: `chains` is how many chains' worth of weight the score rests on.
+modes that NUTS does not cross -- chains can settle a site at two different
+transmission levels -- so `rhat` above 1.1 says the model has more than one way
+to fit these rows, not that it was fitted badly. Each chain's draws are scored
+on their own and the chains weighted by stacking on the training rows: `chains`
+is how many chains' worth of weight the score rests on.
 
 {board}
 
@@ -525,8 +533,6 @@ training rows by spending parameters on them is what scores worse there.
 
 
 def main(argv: list[str] | None = None) -> int:
-    from examples.malaria import data
-
     parser = argparse.ArgumentParser(prog="examples.malaria.feedback", description=__doc__)
     parser.add_argument("history", nargs="+", type=Path, help="rounds, or directories above them")
     parser.add_argument("--out", type=Path, required=True)

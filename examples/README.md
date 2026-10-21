@@ -307,46 +307,29 @@ worth looking at are often the ones that failed.
 
 **One fit per split per candidate**: 8 chains, 150 warmup, 150 draws, f64 -- the
 screen -- and 400 + 400 to confirm a candidate worth believing (`fit.Budget` is
-the one place either is set). Griffin's screen took 100-135 minutes of MCMC on a
-cluster node. f64 is not optional -- a novel curve family at f32 through two
-sequential scan recursions produces NaNs, and the scoring pass re-runs those
-recursions once per draw. `--fit-timeout` defaults to `FIT_MINUTES` (140) ×
-splits × 3.
+the one place either is set). f64 is not optional -- a novel curve family at f32
+through two sequential scan recursions produces NaNs, and the scoring pass
+re-runs those recursions once per draw. `--fit-timeout` defaults to
+`FIT_MINUTES` × splits × 3, where `FIT_MINUTES` is Griffin's measured screen.
 
 #### Why the chains do not agree, and what is scored instead
 
-Griffin's r-hat here is 3.4-3.7 in every round, and it is not a sampler that
-needs longer: the posterior has two modes NUTS does not cross. Nearly all of the
-r-hat is one site, Mali Dicko Doneguebougou (`log_eir[9]`, prior median EIR
-142), whose chains sit at an annual EIR near 50 or near 320, each with its own
-immunity parameters (`phi1` 0.003 against 0.006, `ID0` about 100 against 150)
-and with every other site's EIR shifted 20-30% to match. Climbing the log
-density from each gives peaks within 2.3 nats of each other under the study
-split and within 1.7 on the whole table, so this is not an artefact of holding
-studies out.
-
-msinf's own Griffin fits (`../msinf/outputs/2026-09-30/15-15-08`, `2026-10-14/15-54-43`,
-whole table, `init_strategy: griffin`) report r-hat near 1 because all four
-chains start from the *same* point -- `init_to_value`, no jitter -- and fall into
-the same basin (Doneguebougou near 50 in all four). R-hat compares chains; it
-cannot see a mode none of them visited. Their immunity parameters also differ
-from the study-split fits' (`ID0` 16 against 100, `b0` 0.83 against 0.4):
-that is the held-out studies leaving, Dakar's two near-zero-EIR sites among them.
-Started from msinf's posterior, the study-split density climbs to the same
-place the discovery fits are in.
+The posterior can have modes NUTS does not cross: a site whose curves fit about
+as well at two transmission levels, each with its own immunity parameters and
+every other site's EIR shifted to match. A large r-hat is then not a sampler
+that needs longer. Chains that all start from one point -- msinf's own
+`init_strategy: griffin` -- fall into one basin and report an r-hat near 1,
+because r-hat compares chains and cannot see a mode none of them visited.
 
 The fits here therefore start chains apart (`griffin_jitter`: Griffin's values,
-displaced per chain by 0.5 on the unconstrained scale), so more than one mode is
-found, and **score each chain on its own** (`msinf.evaluate.score`,
+displaced per chain on the unconstrained scale), so more than one mode is found,
+and **score each chain on its own** (`msinf.evaluate.score`,
 `combine_chains="stack"`):
 
-* *Pooling them was wrong for the feedback.* PSIS-LOO over draws from two modes
-  is dominated by whichever mode fits the left-out unit worst. Pooled, the
-  incumbent's training LOO fell below every one of its own chains', and a
-  candidate with one chain in a poor mode lost 60-90 nats to it: refit-01's #1,
-  #9 and #10 read 67-92 nats *behind* the incumbent, and are 1-11 nats ahead of
-  it once each chain is left out on its own. That was the leaderboard agents
-  were shown.
+* *Pooled chains make a poor leaderboard.* PSIS-LOO over draws from two modes is
+  dominated by whichever mode fits the left-out unit worst, so a pooled training
+  LOO falls below every one of its own chains', and a candidate with one chain in
+  a poor mode reads as far behind one that is ahead of it chain by chain.
 * *The chains are weighted by stacking* (Yao, Vehtari & Gelman 2022) on their
   training leave-one-out, Dirichlet(1.5)-regularised so that chains in the same
   mode share their weight. A chain stuck somewhere the training rows reject
@@ -354,17 +337,14 @@ found, and **score each chain on its own** (`msinf.evaluate.score`,
 * *Leave-one-out leaves a unit out given the rest of its study.* The fitted
   likelihood shares one study effect across a study's units, so the ratio that
   removes unit *i* is `p(y_i | y_{study,-i}, θ)`, not the unit's marginal
-  (Bürkner, Gabry & Vehtari 2021). It is ~75 nats higher than the old number,
-  because the rest of a study tells you its level.
-* *What stacking does not do is make the held-out score independent of luck.*
-  Over every 4-of-8 subset of refit-01's chains the incumbent's held-out total
-  moves with SD ≈ 0.9 nats, and a candidate's lead over it with SD ≈ 1.1-1.3,
-  pooled or stacked alike: per-chain training LOO is too noisy to tell modes
-  apart that differ by 5 nats held out (the incumbent's EIR-320 chains score
-  -186 held out, its EIR-50 chains -191). So every total now carries a Monte
-  Carlo error, `_mcse`, from a leave-one-chain-out jackknife, and every paired
-  difference -- `vs best`, `rounds`, `feedback` -- adds both fits' to its error
-  over units. More chains shrink it; nothing else on offer does.
+  (Bürkner, Gabry & Vehtari 2021).
+* *Stacking does not make the held-out score independent of luck.* Per-chain
+  training LOO is too noisy to tell apart modes that differ by a few nats held
+  out, so which modes a fit's chains happened to find moves its total. Every
+  total therefore carries a Monte Carlo error, `_mcse`, from a
+  leave-one-chain-out jackknife, and every paired difference -- `vs best`,
+  `rounds`, `feedback` -- adds both fits' to its error over units. More chains
+  shrink it; nothing else on offer does.
 
 A small lead between two screened fits is therefore partly which modes their
 chains found, which is one more reason a win is only a win at 400 + 400.
@@ -404,30 +384,32 @@ numerically hostile and none of them wanted.
 ### Reading a run
 
 ```
-  #     from  elpd/study elpd/age_b cover90  kl_min unid  rhat ess_tail   div   mins pars
-  6  scratch      -412.7     -388.1   0.905    1.21    0  1.01      412     0   38.2    7
-  9  griffin      -418.3     -391.4   0.917    0.44    0  1.02      288     3   61.7   19
-  0*  scratch     -466.9     -452.0   0.882    2.31    0  1.01      501     0   31.4    3
-  1*  griffin     -421.5     -397.6   0.911    0.31    1  1.03      201     8   58.9   18
-  4  griffin      GateError: prevalence in the 2-10y window is flat in EIR: ...
+  #      from  elpd/study     vs best cover90  kl_min unid  rhat chains ess_tail   div   mins pars
+  6   griffin      -188.2         ref   0.905    0.44    0  1.21    6.8      412     0   92.4   19
+  0*  griffin      -189.6       -1+-2   0.917    0.31    1  3.52    4.1      201     0  101.7   18
+  9   griffin      -195.0       -7+-3   0.882    1.21    0  1.01    7.9      501     3   88.3   22
+  4   griffin GateError: prevalence in the 2-10y window is flat in EIR: ...
 ```
 
-Ranked on the age-band split; `*` marks the models the searches started from,
-fitted alongside their proposals so the run says whether either search beat what
-it began with, and `from` says which search found a row. Everything, model
-source included, is in `runs/malaria/report.jsonl`.
+Ranked on the study split; `vs best` pairs each row with the top one, and
+`chains` is how many chains' worth of stacking weight a score rests on. `*`
+marks the models the searches started from, fitted alongside their proposals so
+the run says whether either search beat what it began with, and `from` says
+which search found a row. Everything, model source included, is in
+`runs/malaria/report.jsonl`.
 
 ### Not yet: the analysis bench
 
 There is no `--analysis`. What an agent wants here is not birthdates' pandas
 namespace but a simulator bench -- run the candidate, look at the emergent
-curves, check them against the gates before proposing -- and that is deferred.
+curves, check them against the gates before proposing -- and that is deferred
+here. The coding agents below get one: a sandbox that runs the candidate and
+the gates.
 
 ### Searching for a better model
 
-The search that matters now: coding agents propose, the fits come back -- from
-this machine or from the cluster -- and every new round reads what the finished
-ones found. A **round** is a directory, and the steps never have to happen on
+Coding agents propose, the fits come back -- from this machine or from the
+cluster -- and every new round reads what the finished ones found. A **round** is a directory, and the steps never have to happen on
 the same machine or at the same time:
 
 ```text
@@ -484,9 +466,9 @@ examples/malaria/slurm/remote.sh fetch $R         # once the job is done
 `code/discovery`) and `MALARIA_SBATCH` (extra flags, e.g. `--partition=x
 --mem=300G`) configure it; `DRY_RUN=1` prints the commands instead. On the
 cluster itself, skip `remote.sh` and run `sbatch examples/malaria/slurm/fit.sbatch $R`
-from the checkout. At about 4 GB a fit, 24 at once wants roughly 90 GB:
-check the first job's memory with `sacct -j <job> -o MaxRSS,Elapsed`, and lower
-it with `CONCURRENCY=12` if the node has less.
+from the checkout. Check the first job's memory with
+`sacct -j <job> -o MaxRSS,Elapsed` before trusting a full node, and lower the
+fits per node with `CONCURRENCY=<n>` if it runs short.
 
 **(c) Codex on luna.** Subscription auth, `gpt-6-luna` at high reasoning effort,
 four hours per agent:
@@ -531,7 +513,7 @@ studies were drawn -- but it is not unseen data: the agents' feedback held those
 studies as training rows. Done means a held-out lead past `!` at 400 + 400 --
 its error carrying both fits' Monte Carlo error -- no divergences, and no more
 unidentified parameters than Griffin. Not `rhat` at 1.01: across chains that
-found different modes it cannot be, and Griffin's own never is.
+found different modes it cannot be.
 
 #### What an agent is given
 
@@ -562,9 +544,8 @@ The pack is built from an allowlist of training-fold numbers, rounds fitted
 under another split are skipped, and `tests/test_feedback.py` plants a sentinel
 in every held-out field and checks it never reaches the pack. The ranking is
 decided on 35 held-out units; agents tuning against them would make it mean
-nothing. That is also why msinf's own full-data Griffin posterior
-(`msinf/outputs/.../numpyro_jamie_samples.npz`) is for cross-checks only: it was
-fitted on every study, the held-out ones included.
+nothing. That is also why msinf's own whole-table Griffin fits are for
+cross-checks only: they saw every study, the held-out ones included.
 
 `uv run python -m examples.malaria.feedback runs/beat --out /tmp/pack` writes
 the pack on its own, to read what agents will be shown.

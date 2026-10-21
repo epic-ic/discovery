@@ -6,11 +6,11 @@
 # Run from the checkout on the head node -- `remote.sh submit` does this from
 # your own machine. It is the same command as a local fit, with `--concurrency`
 # filled from the node: one fit is `--chains` chains of one thread each, so a
-# 96-CPU node runs 24 at once. Check one job's memory before trusting that:
+# 96-CPU node runs 12 at once. Check one job's memory before trusting that:
 #
 #   sacct -j <jobid> -o JobID,MaxRSS,Elapsed
 #
-# CHAINS       chains per fit                         [4]
+# CHAINS       chains per fit                         [8]
 # CONCURRENCY  fits at once                           [cpus / chains]
 # PYTHON       the interpreter                        [.venv/bin/python]
 #

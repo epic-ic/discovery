@@ -66,8 +66,9 @@ def merge(record: dict, rescored: dict, splits: tuple[str, ...], written: dict[s
     old = record["metrics"]["posterior"]
     new = {name: list(value) if isinstance(value, tuple) else value for name, value in rescored["metrics"].items()}
     kept = {name: old[name] for name in KEPT if name in old}
-    kept |= {f"{kind}.{name}": old[f"{kind}.{name}"] for kind in splits for name in KEPT_PER_SPLIT
-             if f"{kind}.{name}" in old}
+    kept |= {
+        f"{kind}.{name}": old[f"{kind}.{name}"] for kind in splits for name in KEPT_PER_SPLIT if f"{kind}.{name}" in old
+    }
     # the archive itself is not re-emitted, so its entry stays as it was
     archives = {name: value for name, value in old.items() if name.endswith(".samples.npz")}
     return record | {"metrics": record["metrics"] | {"posterior": old | new | written | kept | archives}}
@@ -129,8 +130,9 @@ async def rescore(directory: Path, concurrency: int, force: bool) -> Path | None
     with (directory / "report.jsonl").open("w") as handle:
         for record in merged:
             handle.write(json.dumps(record) + "\n")
-    meta_path.write_text(json.dumps(meta | {"scoring": SCORING, "rescored_at": time.strftime("%Y-%m-%dT%H:%M:%S%z")},
-                                    indent=2) + "\n")
+    meta_path.write_text(
+        json.dumps(meta | {"scoring": SCORING, "rescored_at": time.strftime("%Y-%m-%dT%H:%M:%S%z")}, indent=2) + "\n"
+    )
     return directory / "report.jsonl"
 
 

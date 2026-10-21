@@ -1,0 +1,52 @@
+"""Run the gates a candidate must pass before it is fitted.
+
+    ./.venv/bin/python check.py              # proposal.py, spliced onto model.py
+    ./.venv/bin/python check.py other.py     # any file in proposal.py's format
+
+The same `gates.check` the harness runs, at f64 as the fit runs, on the same age
+grid and demography. A pass here is a pass there; it says nothing about how the
+candidate will score.
+"""
+
+import sys
+from pathlib import Path
+
+import jax
+
+jax.config.update("jax_enable_x64", True)
+
+import jax.numpy as jnp  # noqa: E402
+import numpy as np  # noqa: E402
+
+import gates  # noqa: E402
+from discovery.model import Model, parse_blocks  # noqa: E402
+
+HERE = Path(__file__).resolve().parent
+
+proposal = Path(sys.argv[1]) if len(sys.argv) > 1 else HERE / "proposal.py"
+bodies = parse_blocks(proposal.read_text())
+if not bodies:
+    sys.exit(f"{proposal.name} holds no @discovery blocks")
+candidate = Model((HERE / "model.py").read_text()).substitute(bodies)
+namespace = {"__name__": "candidate"}
+exec(compile(candidate.source, "<candidate>", "exec"), namespace)
+
+# jax arrays, as the runner hands them over; the gates make their own numpy copies
+arrays = np.load(HERE / "data" / "arrays.npz")
+reasons = gates.check(
+    namespace["parameters"],
+    namespace["curves"],
+    ages=jnp.asarray(arrays["ages"]),
+    prop=jnp.asarray(arrays["prop"][@@SITE@@]),
+    mu=jnp.asarray(arrays["re"][@@SITE@@] - arrays["grid_ageing"]),
+    draws=@@DRAWS@@,
+    seed=@@SEED@@,
+    inc_max=@@INC_MAX@@,
+    namespace=namespace,
+)
+if reasons:
+    print(f"FAILS: {proposal.name} would not be fitted.")
+    for reason in reasons:
+        print(f"  - {reason}")
+    sys.exit(1)
+print(f"passes every gate: {proposal.name} would be fitted")

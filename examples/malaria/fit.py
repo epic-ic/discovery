@@ -55,28 +55,24 @@ class Budget:
     looks better because it was given more warmup has not been found to be
     better.
 
-    The one place the MCMC budget is set: `__main__` fits with it, and
-    `agentic` tells the agents it, so the two cannot disagree. 150 + 150 is the
-    screening budget every candidate gets; a candidate worth believing is refitted
-    at msinf's own 400 + 400 (`--warmup 400 --samples 400`) before it is called a
+    The one place the MCMC budget is set: `__main__` fits with it and `agentic`
+    tells the agents it, so the two cannot disagree. 150 + 150 is the screening
+    budget every candidate gets; a candidate worth believing is refitted at
+    msinf's own 400 + 400 (`--warmup 400 --samples 400`) before it is called a
     win. `identified` is the KL, in nats, below which a parameter counts as not
     updated by the data.
 
-    Eight chains, jittered starts, and the chains *stacked* rather than pooled.
-    This posterior has modes NUTS does not cross: the incumbent's chains split
-    between a Dicko Doneguebougou EIR near 50 and one near 320, each with its own
-    immunity parameters, at peaks within about two nats of each other, under the
-    study split and on the whole table alike; most candidates do the same at one
-    site or another. Pooled, a score is a mixture weighted by how many chains
-    happened to land in each basin -- the incumbent's held-out elpd is -186 from
-    one and -191 from the other, wider than the spread of the whole leaderboard
-    -- and a pooled PSIS-LOO falls below every one of its own chains. Stacking
-    (`combine_chains`, see `msinf.evaluate`) weights each chain by how well it
-    predicts the training rows, so a score depends on which modes were found and
-    not on how many chains found each. More chains find more of them; they run
-    one thread each, so that costs cores, not wall clock. Every draw is scored
-    (`n_score_draws=None`) because each chain needs enough of its own for a
-    leave-one-out.
+    Eight chains from jittered starts, *stacked* rather than pooled. This
+    posterior can have modes NUTS does not cross -- a site that fits about as
+    well at two transmission levels, each with its own immunity parameters --
+    and pooled, a score is a mixture weighted by how many chains happened to
+    land in each, while a pooled PSIS-LOO falls below every one of its own
+    chains'. Stacking (`combine_chains`, see `msinf.evaluate`) weights each
+    chain by how well it predicts the training rows, so a score depends on
+    which modes were found and not on how many chains found each. Chains run
+    one thread each, so more of them cost cores, not wall clock. Every draw is
+    scored (`n_score_draws=None`) because each chain needs enough of its own
+    for a leave-one-out.
     """
 
     table: str = str(data.DEFAULT_TABLE)

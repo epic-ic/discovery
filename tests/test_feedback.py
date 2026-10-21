@@ -38,9 +38,20 @@ def fitted(sentinel: bool = False) -> pd.DataFrame:
         for age0, age1 in ((0, 1), (1, 5), (5, 15)):
             rows.append(
                 {
-                    "reference": "Ye_etal_2007", "site_name": "Nouna", "site_i": 0, "study_index": 1, "stream": stream,
-                    "age0": age0, "age1": age1, "observed": SENTINEL if sentinel else 0.4,
-                    "fitted": 0.5, "pred_q05": 0.2, "pred_q50": 0.35, "pred_q95": 0.6, "pit": 0.7, "elpd": -3.0,
+                    "reference": "Ye_etal_2007",
+                    "site_name": "Nouna",
+                    "site_i": 0,
+                    "study_index": 1,
+                    "stream": stream,
+                    "age0": age0,
+                    "age1": age1,
+                    "observed": SENTINEL if sentinel else 0.4,
+                    "fitted": 0.5,
+                    "pred_q05": 0.2,
+                    "pred_q50": 0.35,
+                    "pred_q95": 0.6,
+                    "pit": 0.7,
+                    "elpd": -3.0,
                 }
             )
     return pd.DataFrame(rows)
@@ -117,12 +128,19 @@ def history(tmp_path):
     root = tmp_path / "runs"
     write_round(
         root / "beat" / "r01",
-        [(INCUMBENT, -2.0, True), (variant("better"), -1.0, True), (variant("worse"), -3.0, True),
-         (variant("broken"), 0.0, False)],
+        [
+            (INCUMBENT, -2.0, True),
+            (variant("better"), -1.0, True),
+            (variant("worse"), -3.0, True),
+            (variant("broken"), 0.0, False),
+        ],
     )
     # another fold: its training rows are this fold's held-out ones
-    write_round(root / "beat" / "other-fold", [(INCUMBENT, -2.0, True), (variant("elsewhere"), 9.0, True)],
-                split="study_n3_seed7")
+    write_round(
+        root / "beat" / "other-fold",
+        [(INCUMBENT, -2.0, True), (variant("elsewhere"), 9.0, True)],
+        split="study_n3_seed7",
+    )
     return root
 
 
@@ -158,7 +176,13 @@ def test_candidates_are_ranked_by_training_loo_against_their_rounds_incumbent(hi
 def test_a_candidates_directory_is_what_an_agent_needs_to_build_on_it(history, tmp_path):
     pack = feedback.write([history], tmp_path / "pack", split=SPLIT, pictures=False)
     best = pack / "candidates" / "01-beat_r01-1"
-    assert {p.name for p in best.iterdir()} == {"blocks.py", "posterior.csv", "fitted_train.csv", "residuals.txt", "scores.json"}
+    assert {p.name for p in best.iterdir()} == {
+        "blocks.py",
+        "posterior.csv",
+        "fitted_train.csv",
+        "residuals.txt",
+        "scores.json",
+    }
     # blocks.py is in proposal.py's format: it splices back onto the incumbent
     from discovery.model import parse_blocks
 
@@ -208,11 +232,22 @@ def test_a_site_the_chains_split_on_is_named_only_if_it_is_a_training_site(histo
 def test_failures_of_the_machine_are_left_out(history, tmp_path):
     report = history / "beat" / "r01" / "report.jsonl"
     with report.open("a") as handle:
-        handle.write(json.dumps({
-            "index": 9, "digest": feedback.digest("x"), "ok": False, "model": "x", "metrics": {},
-            "errors": {"posterior": "Traceback ...\nFileNotFoundError: [Errno 2] No such file or directory: "
-                                    "'~/.cache/arviz/daily_warning.tmp'"},
-        }) + "\n")
+        handle.write(
+            json.dumps(
+                {
+                    "index": 9,
+                    "digest": feedback.digest("x"),
+                    "ok": False,
+                    "model": "x",
+                    "metrics": {},
+                    "errors": {
+                        "posterior": "Traceback ...\nFileNotFoundError: [Errno 2] No such file or directory: "
+                        "'~/.cache/arviz/daily_warning.tmp'"
+                    },
+                }
+            )
+            + "\n"
+        )
     text = (feedback.write([history], tmp_path / "pack", split=SPLIT, pictures=False) / "FEEDBACK.md").read_text()
     assert "GateError" in text
     assert "FileNotFoundError" not in text and "#9" not in text

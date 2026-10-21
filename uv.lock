@@ -829,7 +829,6 @@ wheels = [
 
 [[package]]
 name = "msinf"
-version = "0.1.0"
 source = { editable = "../msinf" }
 dependencies = [
     { name = "arviz" },
