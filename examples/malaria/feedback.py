@@ -205,11 +205,10 @@ def lead(row: dict, reference: dict) -> tuple[str, float, float] | None:
     return None
 
 
-def ranked(rows: list[dict]) -> list[tuple[dict, tuple | None]]:
-    """The fitted non-incumbent candidates, each with its lead over its round's incumbent, best first.
+def leads(rows: list[dict]) -> list[tuple[dict, tuple | None]]:
+    """Every fitted non-incumbent candidate with its lead over its own round's incumbent, best first.
 
-    A candidate refitted in a later round -- promoted to a longer budget, say --
-    appears once, at its best.
+    One entry per row, a model refitted in several rounds included once per round.
     """
     reference = {row["round"]: row for row in rows if row["incumbent"] and row["ok"]}
     scored = [
@@ -218,6 +217,16 @@ def ranked(rows: list[dict]) -> list[tuple[dict, tuple | None]]:
         if row["ok"] and not row["incumbent"]
     ]
     scored.sort(key=lambda item: -(item[1][1] if item[1] else float("-inf")))
+    return scored
+
+
+def ranked(rows: list[dict]) -> list[tuple[dict, tuple | None]]:
+    """The fitted non-incumbent candidates, each with its lead over its round's incumbent, best first.
+
+    A candidate refitted in a later round -- promoted to a longer budget, say --
+    appears once, at its best.
+    """
+    scored = leads(rows)
     seen: set[str] = set()
     out = []
     for row, found in scored:
@@ -468,6 +477,29 @@ def failures(rows: list[dict], limit: int) -> str:
     return "\n".join(lines) + "\n"
 
 
+#: the file that marks a directory as a pack this module wrote, and so one it may replace
+PACK_MARKER = ".feedback-pack"
+
+
+def clear(out: Path, paths) -> None:
+    """Remove the pack at `out` before a new one is written, refusing anything that is not one.
+
+    `out` is deleted whole, so it must be a directory this module wrote (or
+    empty), and must not hold any of the rounds the pack is written from. A pack
+    written before the marker existed is recognised by its `FEEDBACK.md`.
+    """
+    if not out.exists():
+        return
+    resolved = out.resolve()
+    for path in map(Path, paths):
+        if path.resolve().is_relative_to(resolved):
+            raise SystemExit(f"refusing to replace {out}: it contains the history path {path}")
+    ours = (out / PACK_MARKER).is_file() or (out / "FEEDBACK.md").is_file()
+    if not out.is_dir() or (any(out.iterdir()) and not ours):
+        raise SystemExit(f"refusing to replace {out}: it is not a feedback pack (no {PACK_MARKER})")
+    shutil.rmtree(out)
+
+
 def write(
     paths, out: Path, *, split: str, top: int = 8, table: Path | None = None, pictures: bool = True
 ) -> Path | None:
@@ -475,8 +507,9 @@ def write(
     rows = [row for row in candidates(paths, split) if row["ok"] or not environmental(row)]
     if not rows:
         return None
-    if out.exists():
-        shutil.rmtree(out)
+    clear(out, paths)
+    out.mkdir(parents=True)
+    (out / PACK_MARKER).write_text("written by examples.malaria.feedback; replaced on every write\n")
     board = ranked(rows)
     def fitted_at(row):
         recorded = row["fit"].get("fitted_at")

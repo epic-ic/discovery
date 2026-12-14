@@ -298,3 +298,68 @@ def test_old_incumbents_are_recognized_after_changing_quadrature():
         lines[node.lineno - 1:node.end_lineno] = [f"{name} = {values!r}\n"]
     assert feedback.mechanism_digest("".join(lines)) in feedback.INCUMBENT_MECHANISMS
     assert feedback.mechanism_digest(variant("changed mechanism")) not in feedback.INCUMBENT_MECHANISMS
+
+
+def test_a_history_where_every_candidate_failed_still_gets_a_pack(tmp_path):
+    root = write_round(tmp_path / "runs" / "r01", [(variant("broken"), 0.0, False)])
+    pack = feedback.write([root], tmp_path / "pack", split=SPLIT, pictures=False)
+    assert "GateError" in (pack / "FEEDBACK.md").read_text()
+
+
+def test_the_pack_replaces_only_a_pack(history, tmp_path):
+    out = tmp_path / "pack"
+    feedback.write([history], out, split=SPLIT, pictures=False)
+    feedback.write([history], out, split=SPLIT, pictures=False)  # its own pack is replaced
+    stranger = tmp_path / "mine"
+    stranger.mkdir()
+    (stranger / "notes.txt").write_text("keep me")
+    with pytest.raises(SystemExit, match="not a feedback pack"):
+        feedback.write([history], stranger, split=SPLIT, pictures=False)
+    assert (stranger / "notes.txt").read_text() == "keep me"
+    with pytest.raises(SystemExit, match="contains the history path"):
+        feedback.write([history / "beat" / "r01"], history, split=SPLIT, pictures=False)
+    assert (history / "beat" / "r01" / "report.jsonl").is_file()
+
+
+def test_a_model_fitted_in_two_rounds_is_ranked_in_each_against_its_own_incumbent(tmp_path):
+    root = tmp_path / "runs"
+    write_round(root / "beat" / "r01", [(INCUMBENT, -2.0, True), (variant("again"), -1.0, True)])
+    write_round(
+        root / "beat" / "r02",
+        [(INCUMBENT, -2.0, True), (variant("again"), -1.5, True), (variant("weak"), -1.8, True)],
+    )
+    text = rounds.table(feedback.candidates([root]))
+    order = [line.split()[0] for line in text.splitlines() if line.strip().startswith("beat/")]
+    # +5.0, +2.5 and +1.0 nats: r02's copy of `again` ranks above `weak`, not last
+    assert order == ["beat/r01#0*", "beat/r02#0*", "beat/r01#1", "beat/r02#1", "beat/r02#2"]
+
+
+def ten_node(source: str) -> str:
+    """`source` with its Gauss-Hermite rule cut to its first ten nodes, as rounds once fitted it."""
+    import ast
+
+    from examples.malaria.quadrature import assignments
+
+    lines = source.splitlines(keepends=True)
+    for name, node in sorted(assignments(source).items(), key=lambda item: -item[1].lineno):
+        values = ast.literal_eval(node.value)[:10]
+        lines[node.lineno - 1:node.end_lineno] = [f"{name} = {values!r}\n"]
+    return "".join(lines)
+
+
+def test_promotion_pairs_with_the_incumbent_fitted_beside_the_winner(tmp_path):
+    from examples.malaria.quadrature import node_count
+
+    root = tmp_path / "runs"
+    # earlier in path order: an incumbent at another quadrature, still recognised as the incumbent
+    old = ten_node(INCUMBENT)
+    assert node_count(old) != node_count(INCUMBENT)
+    write_round(root / "beat" / "r00", [(old, -2.0, True), (ten_node(variant("old")), -1.5, True)])
+    write_round(root / "beat" / "r01", [(INCUMBENT, -2.0, True), (variant("best"), -1.0, True)])
+    rows = feedback.candidates([root], SPLIT)
+    to = tmp_path / "confirm"
+    rounds.promote(rows, 2, to)
+    assert (to / "proposals" / "0000-griffin.py").read_text() == INCUMBENT
+    meta = json.loads((to / "proposals" / "round.json").read_text())
+    # r00's candidate was measured against a different quadrature, so it is not promoted beside r01's incumbent
+    assert [entry["round"].rsplit("/", 1)[-1] for entry in meta["promoted_from"]] == ["r01"]

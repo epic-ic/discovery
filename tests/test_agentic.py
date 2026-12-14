@@ -466,3 +466,62 @@ def test_the_task_does_not_tell_an_agent_with_hours_to_stop_at_its_first_draft()
     """'When proposal.py is written, you are done' ended sessions in under a minute."""
     assert "you are done" not in prompts.TASK
     assert "check.py" in prompts.TASK and "keep improving" in prompts.TASK
+
+
+def test_the_workspace_audit_compares_paths_not_text(monkeypatch):
+    from pathlib import Path
+
+    python = "/home/u/.local/share/uv/python/cpython-3.12"
+    monkeypatch.setattr(transcripts.sys, "base_prefix", python)
+    root = Path("/home/u/sandbox/a01")
+    inside = [
+        "cat /home/u/sandbox/a01/data/train.csv",
+        f'File "{python}/lib/python3.12/json/decoder.py", line 3, in decode',
+        "python /home/u/sandbox/a01/check.py: ok.",
+    ]
+    outside = [
+        "ls /home/u/sandbox/a010/model.py",
+        "python /home/u/sandbox/a01/check.py && cat /home/someone/secret.txt",
+        "cd /home/u/sandbox/a01/../a02",
+        "cat /tmp/x",
+    ]
+    turns = [{"content": line} for line in inside + outside]
+    assert transcripts.outside_workspace(turns, root) == outside
+
+
+def test_the_context_limit_is_the_chosen_models(monkeypatch):
+    cards = {
+        "data": [
+            {"id": "small", "max_model_len": 8192},
+            {"id": "big", "max_model_len": 131072},
+        ]
+    }
+    monkeypatch.setattr(opencode, "fetch", lambda url, key: cards if url.endswith("/models") else None)
+    assert opencode.served("http://h/v1", None, "big") == ("big", 131072, None)
+    assert opencode.served("http://h/v1", None) == ("small", 8192, None)
+    # a model the server does not list is told nothing about by another's card
+    assert opencode.served("http://h/v1", None, "absent") == ("absent", None, None)
+
+
+def test_a_kept_sandbox_gets_the_current_gates_without_a_reinstall(tmp_path, monkeypatch):
+    """The stamp covers what is copied in, not just the PyPI pins."""
+    from importlib.metadata import version as installed
+
+    path = tmp_path / "a00"
+    site = path / sandbox.VENV / "lib" / "python3.12" / "site-packages"
+    site.mkdir(parents=True)
+    pins = [f"{name}=={installed(name)}" for name in sandbox.BENCH_PACKAGES]
+    (path / sandbox.VENV / "bench.txt").write_text("\n".join(pins) + "\n")  # a stamp from before the hash
+    (site / "gates.py").write_text("# stale\n")
+
+    def refuse(*args, **kwargs):
+        raise AssertionError("the pins match, so nothing is reinstalled")
+
+    monkeypatch.setattr(sandbox.subprocess, "run", refuse)
+    sandbox.venv(path)
+    assert (site / "gates.py").read_text() == sandbox.BENCH_FILES["gates.py"].read_text()
+    stamp = (path / sandbox.VENV / "bench.txt").read_text().split()
+    assert stamp == [*pins, f"copied=={sandbox.bench_digest()}"]
+    (site / "gates.py").write_text("# edited by an agent\n")
+    sandbox.venv(path)  # stamp current: left alone
+    assert (site / "gates.py").read_text() == "# edited by an agent\n"

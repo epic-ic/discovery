@@ -42,9 +42,13 @@ case "${1:-}" in
     submit)
         path=$(round "${2:-}")
         shift 2
-        run rsync -az --rsync-path="mkdir -p $remote/$path/proposals && rsync" \
+        # --delete here only: a proposal removed locally must not be fitted there
+        run rsync -az --delete --rsync-path="mkdir -p $remote/$path/proposals && rsync" \
             "$here/$path/proposals/" "$host:$remote/$path/proposals/"
-        run ssh "$host" "cd $remote && sbatch --output=$path/slurm-%j.out ${MALARIA_SBATCH:-} examples/malaria/slurm/fit.sbatch $path $*"
+        # each flag quoted on its own, so the remote shell neither splits nor globs it
+        forwarded=""
+        if (( $# )); then forwarded=$(printf '%q ' "$@"); fi
+        run ssh "$host" "cd $remote && sbatch --output=$path/slurm-%j.out ${MALARIA_SBATCH:-} examples/malaria/slurm/fit.sbatch $path $forwarded"
         ;;
     status)
         run ssh "$host" "squeue --me"

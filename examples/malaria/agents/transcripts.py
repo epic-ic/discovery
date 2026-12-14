@@ -1,9 +1,12 @@
 """Normalize harness streams, account for usage, and audit workspace access."""
 
 import json
+import posixpath
+import re
 import sqlite3
+import sys
 from contextlib import closing
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from .sandbox import config_home
 
@@ -204,16 +207,28 @@ def opencode_usage(path: Path, session: str | None) -> dict:
     return found
 
 
+#: an absolute path under `/tmp` or `/home`, up to the first character no
+#: path in a transcript is likely to contain
+WATCHED = re.compile(r"(?<![\w.~-])/(?:tmp|home)/[^\s'\"`,;()\[\]{}<>|]*")
+
+
 def outside_workspace(turns: list[dict], path: Path) -> list[str]:
-    """Return transcript lines that name paths outside this agent's sandbox."""
-    root = str(path.resolve())
+    """Return transcript lines that name paths outside this agent's sandbox.
+
+    Each path is compared as a path, not as text, so `a01` does not vouch for
+    `a010`. The interpreter's own installation is not counted: a traceback
+    through the standard library names it without the agent having gone there.
+    """
+    allowed = {path.absolute(), path.resolve(), Path(sys.base_prefix), Path(sys.base_prefix).resolve()}
     suspicious: list[str] = []
     for turn in turns:
         content = str(turn.get("content", ""))
         for line in content.splitlines():
-            if "/tmp/" in line or "/home/" in line:
-                if root not in line:
+            for token in WATCHED.findall(line):
+                named = PurePosixPath(posixpath.normpath(token.rstrip(".:")))
+                if not any(named.is_relative_to(root) for root in allowed):
                     suspicious.append(line[:1000])
+                    break
     return suspicious
 
 

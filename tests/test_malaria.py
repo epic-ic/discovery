@@ -375,6 +375,76 @@ def test_rescoring_keeps_what_the_archive_cannot_say_and_replaces_the_rest():
     assert merged["study.samples.npz"] == record["metrics"]["posterior"]["study.samples.npz"]
 
 
+RESCORE_META = {
+    "splits": ["study"],
+    "holdout_seed": 42,
+    "n_studies": 3,
+    "warmup": 150,
+    "samples": 150,
+    "chains": 4,
+    "seed": 0,
+}
+
+
+def test_rescoring_uses_the_inputs_the_round_was_fitted_to():
+    from examples.malaria.rescore import budget_of
+
+    recorded = {"table": "/data/t.csv", "eir_priors": "/data/e.csv", "mortality": None, "max_parameters": 50}
+    budget = budget_of(RESCORE_META | recorded)
+    assert (budget.table, budget.eir_priors, budget.mortality, budget.max_parameters) == (
+        "/data/t.csv",
+        "/data/e.csv",
+        None,
+        50,
+    )
+    # given inputs override what is recorded -- the table moved, say
+    assert budget_of(RESCORE_META | recorded, {"table": "/moved/t.csv"}).table == "/moved/t.csv"
+
+
+def test_rescoring_refuses_a_round_that_does_not_record_its_inputs():
+    from examples.malaria.rescore import budget_of
+
+    with pytest.raises(ValueError, match="--table.*--max-parameters"):
+        budget_of(RESCORE_META)
+    given = {"table": "/t.csv", "eir_priors": "/e.csv", "mortality": None, "max_parameters": 200}
+    assert budget_of(RESCORE_META, given).table == "/t.csv"
+
+
+def test_a_round_not_wholly_rescored_is_not_stamped(tmp_path):
+    """A candidate whose chains are not archived keeps its old scores, and the round its old stamp."""
+    import asyncio
+    import json
+
+    from examples.malaria.rescore import rescore
+
+    inputs = {"table": "/t.csv", "eir_priors": "/e.csv", "mortality": None, "max_parameters": 200}
+    (tmp_path / "fit.json").write_text(json.dumps(RESCORE_META | inputs))
+    record = {"index": 0, "digest": "x", "ok": True, "model": "x", "metrics": {"posterior": {}}, "errors": {}}
+    (tmp_path / "report.jsonl").write_text(json.dumps(record) + "\n")
+    assert asyncio.run(rescore(tmp_path, 1, False)) == tmp_path / "report.jsonl"
+    meta = json.loads((tmp_path / "fit.json").read_text())
+    assert "scoring" not in meta and "rescored_at" not in meta
+    # and a round lacking its inputs is not touched at all
+    (tmp_path / "fit.json").write_text(json.dumps(RESCORE_META))
+    assert asyncio.run(rescore(tmp_path, 1, False)) is None
+    assert json.loads((tmp_path / "fit.json").read_text()) == RESCORE_META
+
+
+def test_fit_json_records_the_inputs_rescoring_needs(tmp_path):
+    import argparse
+    import json
+
+    from examples.malaria.rescore import INPUTS, budget_of
+
+    from examples.malaria.fit import Budget
+
+    budget = Budget(table="/t.csv", eir_priors="/e.csv", mortality="/m.csv", max_parameters=77)
+    settings = argparse.Namespace(out=tmp_path, holdout_seed=42, n_studies=3)
+    meta = json.loads(driver.fit_record(settings, ("study",), budget).read_text())
+    restored = budget_of(meta)
+    assert all(getattr(restored, name) == getattr(budget, name) for name in INPUTS)
+
+
 def test_the_table_pairs_on_the_split_it_ranks_on():
     """Two constants that would be a silent bug if they ever disagreed."""
     assert driver.RANK == f"posterior.{driver.RANKED_SPLIT}.elpd_holdout"

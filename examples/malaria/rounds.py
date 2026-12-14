@@ -64,7 +64,9 @@ def cell(row: dict, reference: dict | None, fold: str) -> str:
 def table(rows: list[dict]) -> str:
     """One block per group: the incumbents first, then the candidates by training LOO lead."""
     reference = {row["round"]: row for row in rows if row["incumbent"] and row["ok"]}
-    lead = {id(row): found[1] for row, found in feedback.ranked(rows) if found}
+    # every row against its own round's incumbent: a model fitted in several
+    # rounds is shown, and ranked, once per round
+    lead = {id(row): found[1] for row, found in feedback.leads(rows) if found}
     blocks = []
     for name in sorted({group(row) for row in rows}):
         members = [row for row in rows if row["ok"] and group(row) == name]
@@ -84,13 +86,22 @@ def table(rows: list[dict]) -> str:
 
 
 def promote(rows: list[dict], count: int, to: Path) -> Path:
-    """Copy the best `count` candidates by training LOO, and the incumbent, into a new round."""
-    incumbent = next((row for row in rows if row["incumbent"]), None)
-    if incumbent is None:
+    """Copy the best `count` candidates by training LOO, and the incumbent, into a new round.
+
+    The incumbent is the one fitted beside the best of them, in its own round,
+    and the others are taken only from rounds whose incumbent used the same
+    quadrature -- so the confirmation pairs them with what they were measured against.
+    """
+    reference = {row["round"]: row for row in rows if row["incumbent"] and row["ok"]}
+    if not reference:
         raise SystemExit("no round under those paths fitted the incumbent; nothing to pair a confirmation against")
-    chosen = [row for row, found in feedback.ranked(rows) if found][:count]
-    if not chosen:
+    # a lead exists only where the row's round has a fitted incumbent
+    board = [row for row, found in feedback.ranked(rows) if found]
+    if not board:
         raise SystemExit("no candidate has a training score to rank on")
+    incumbent = reference[board[0]["round"]]
+    nodes = node_count(incumbent["source"])
+    chosen = [row for row in board if node_count(reference[row["round"]]["source"]) == nodes][:count]
     directory = to / "proposals"
     directory.mkdir(parents=True, exist_ok=True)
     for old in directory.glob("*.py"):

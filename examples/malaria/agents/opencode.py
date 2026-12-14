@@ -67,7 +67,7 @@ def local(settings: argparse.Namespace) -> None:
     key = os.environ.get(settings.api_key_env) if settings.api_key_env else None
     if settings.api_key_env and not key:
         raise SystemExit(f"${settings.api_key_env} is not set; --api-key-env '' for a server without a key")
-    model, context, slots = served(settings.url, key)
+    model, context, slots = served(settings.url, key, settings.model)
     settings.model = settings.model or model
     limit = entry.get("limit") or {}
     settings.context_limit = settings.context_limit or context or limit.get("context")
@@ -90,8 +90,11 @@ def local(settings: argparse.Namespace) -> None:
         )
 
 
-def served(url: str, key: str | None) -> tuple[str, int | None, int | None]:
+def served(url: str, key: str | None, wanted: str | None = None) -> tuple[str, int | None, int | None]:
     """The model a local server offers, the context one request may use, and its slots.
+
+    With `wanted`, the context is read from that model's card, never from
+    another's: a server offering several says nothing about one it does not list.
 
     The context is per request rather than per server: llama.cpp divides its
     `n_ctx` between parallel slots and reports one slot's share in `/props`,
@@ -101,12 +104,12 @@ def served(url: str, key: str | None) -> tuple[str, int | None, int | None]:
     offered = (fetch(f"{url.rstrip('/')}/models", key) or {}).get("data") or []
     if not offered:
         raise SystemExit(f"{url} serves no models, or did not accept the key")
-    card = offered[0]
-    context = card.get("max_model_len") or (card.get("meta") or {}).get("n_ctx")
+    card = next((card for card in offered if card.get("id") == wanted), None) if wanted else offered[0]
+    context = (card.get("max_model_len") or (card.get("meta") or {}).get("n_ctx")) if card else None
     # `/props` lives beside `/v1` rather than under it, and only llama.cpp has it
     props = fetch(f"{url.rstrip('/').removesuffix('/v1')}/props", key) or {}
     slot = (props.get("default_generation_settings") or {}).get("n_ctx")
-    return card["id"], slot or context, props.get("total_slots")
+    return (card["id"] if card else wanted), slot or context, props.get("total_slots")
 
 
 def fetch(url: str, key: str | None) -> dict | None:

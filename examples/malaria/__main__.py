@@ -546,6 +546,12 @@ def fit_record(settings: argparse.Namespace, splits: tuple[str, ...], budget: Bu
                 "chains": budget.chains,
                 "seed": budget.seed,
                 "inc_max": budget.inc_max,
+                # the resolved inputs, so `rescore` scores the chains against
+                # what they were fitted to rather than today's defaults
+                "table": budget.table,
+                "eir_priors": budget.eir_priors,
+                "mortality": budget.mortality,
+                "max_parameters": budget.max_parameters,
                 "scoring": SCORING,
                 "rhat_method": "split",
                 "rhat_rank_method": "rank",

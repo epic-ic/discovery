@@ -78,18 +78,25 @@ def stamp_arviz() -> None:
     together all write that one temporary file, and every rename after the first
     finds it gone: a `FileNotFoundError` from an import, failing a candidate
     whose model never ran. A stamp already reading today makes arviz skip the
-    write, and a per-process temporary name makes ours safe to race.
+    write, and a temporary file created exclusively under a random name makes
+    ours safe to race -- across nodes sharing the cache too, where pids collide.
     """
     import datetime
+    import tempfile
     from pathlib import Path
 
     from platformdirs import user_cache_dir
 
     stamp = Path(user_cache_dir("arviz", "arviz")) / "daily_warning"
     stamp.parent.mkdir(parents=True, exist_ok=True)
-    tmp = stamp.with_name(f"{stamp.name}.{os.getpid()}.tmp")
-    tmp.write_text(datetime.date.today().isoformat())
-    os.replace(tmp, stamp)
+    handle, tmp = tempfile.mkstemp(prefix=f"{stamp.name}.", suffix=".tmp", dir=stamp.parent)
+    try:
+        with os.fdopen(handle, "w") as file:
+            file.write(datetime.date.today().isoformat())
+        os.replace(tmp, stamp)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
 
 
 def read_config() -> dict[str, Any]:

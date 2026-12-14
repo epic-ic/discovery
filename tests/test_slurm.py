@@ -80,3 +80,35 @@ def test_the_batch_job_is_the_local_fit_with_the_nodes_cpus():
         "-m examples.malaria --proposals runs/beat/r01/proposals --out runs/beat/r01 "
         "--chains 8 --concurrency 12 --warmup 400"
     )
+
+
+def test_submit_deletes_proposals_removed_locally():
+    push = remote("submit", "runs/beat/r01", MALARIA_HOST="head").stdout.splitlines()[0]
+    assert push.startswith("rsync ") and " --delete " in push
+
+
+def test_submit_quotes_each_forwarded_flag_for_the_remote_shell():
+    done = remote("submit", "runs/beat/r01", "--note", "two words", "*", MALARIA_HOST="head")
+    assert done.returncode == 0, done.stderr
+    command = done.stdout.splitlines()[-1]
+    # the dry run quotes the ssh argument once more; undo that to see what the remote shell gets
+    import shlex
+
+    remote_command = shlex.split(command)[-1]
+    assert shlex.split(remote_command)[-3:] == ["--note", "two words", "*"]
+    assert shlex.split(remote("submit", "runs/beat/r01", MALARIA_HOST="head").stdout.splitlines()[-1])[-1].endswith(
+        "fit.sbatch runs/beat/r01 "
+    )
+
+
+@pytest.mark.parametrize("flags", [["--chains", "4"], ["--chains=4"]])
+def test_the_batch_jobs_concurrency_counts_a_forwarded_chains(flags):
+    done = subprocess.run(
+        ["bash", str(SLURM / "fit.sbatch"), "runs/beat/r01", "--warmup", "400", *flags],
+        capture_output=True,
+        text=True,
+        check=False,
+        env=os.environ | {"PYTHON": "echo", "SLURM_CPUS_PER_TASK": "96", "SLURM_SUBMIT_DIR": str(SLURM)},
+    )
+    assert done.returncode == 0, done.stderr
+    assert "--chains 4 --concurrency 24 --warmup 400" in done.stdout.strip().splitlines()[-1]

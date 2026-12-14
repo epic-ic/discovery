@@ -5,6 +5,7 @@ import os
 import shutil
 import subprocess
 import sys
+from hashlib import sha256
 from importlib.metadata import version as installed
 from pathlib import Path
 
@@ -65,23 +66,49 @@ def venv(path: Path) -> None:
     or drops a file in `site-packages` changes what the others see. `uv` hardlinks
     from its cache, so eight of these cost about as much as one. Pinned to the
     versions this project runs, so the gates agree with the runner's to the bit.
+    The stamp also carries a hash of what is copied in, so a kept sandbox picks
+    up a change to the gates, the block grammar or dmeq without a reinstall.
     """
     target = path / VENV
     pins = [f"{name}=={installed(name)}" for name in BENCH_PACKAGES]
+    copied = f"copied=={bench_digest()}"
     stamp = target / "bench.txt"
-    if stamp.is_file() and stamp.read_text().split() == pins:
+    recorded = stamp.read_text().split() if stamp.is_file() else []
+    if recorded == [*pins, copied]:
         return
-    shutil.rmtree(target, ignore_errors=True)
-    subprocess.run(["uv", "venv", "--quiet", "--python", sys.executable, str(target)], check=True)
-    subprocess.run(["uv", "pip", "install", "--quiet", "--python", str(target / "bin" / "python"), *pins], check=True)
+    if recorded[: len(pins)] != pins or len(recorded) not in (len(pins), len(pins) + 1):
+        shutil.rmtree(target, ignore_errors=True)
+        subprocess.run(["uv", "venv", "--quiet", "--python", sys.executable, str(target)], check=True)
+        subprocess.run(
+            ["uv", "pip", "install", "--quiet", "--python", str(target / "bin" / "python"), *pins], check=True
+        )
     site = next(iter(target.glob("lib/python*/site-packages")))
     for name in BENCH_MODULES:
-        module = __import__(name)
-        shutil.copytree(Path(module.__file__).parent, site / name, dirs_exist_ok=True)
+        # replaced whole, so a file dmeq no longer has does not linger
+        shutil.rmtree(site / name, ignore_errors=True)
+        shutil.copytree(module_dir(name), site / name, ignore=shutil.ignore_patterns("__pycache__"))
     for relative, source in BENCH_FILES.items():
         (site / relative).parent.mkdir(parents=True, exist_ok=True)
         (site / relative).write_text(source.read_text() if source else "")
-    stamp.write_text("\n".join(pins) + "\n")
+    stamp.write_text("\n".join([*pins, copied]) + "\n")
+
+
+def module_dir(name: str) -> Path:
+    """Where one of `BENCH_MODULES` lives in this environment."""
+    return Path(__import__(name).__file__).parent
+
+
+def bench_digest() -> str:
+    """A hash of everything `venv` copies in rather than installs."""
+    hashed = sha256()
+    for name in BENCH_MODULES:
+        root = module_dir(name)
+        for file in sorted(root.rglob("*")):
+            if file.is_file() and "__pycache__" not in file.parts:
+                hashed.update(f"{name}/{file.relative_to(root)}\0".encode() + file.read_bytes() + b"\0")
+    for relative, source in BENCH_FILES.items():
+        hashed.update(f"{relative}\0".encode() + (source.read_bytes() if source else b"") + b"\0")
+    return hashed.hexdigest()[:16]
 
 
 def arrays(settings: argparse.Namespace) -> dict:
