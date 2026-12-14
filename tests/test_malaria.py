@@ -317,6 +317,134 @@ def test_the_table_marks_a_lead_inside_its_own_error():
     assert abs(float(last)) > 4.0 * float(se)
 
 
+def test_a_lead_carries_both_fits_monte_carlo_error():
+    """Which mode the chains fell into moves a total by nats, which the units cannot see.
+
+    A lead of one nat on every unit has no spread over units, so pairing alone
+    calls it certain; the two fits' chain-to-chain errors are what says otherwise.
+    """
+    def scores(level, mcse=None):
+        found = {
+            "posterior.study.pointwise_holdout_incidence": (level,) * 16,
+            "posterior.study.pointwise_holdout_prevalence": (level,) * 19,
+        }
+        return found | ({"posterior.study.elpd_holdout_mcse": mcse} if mcse is not None else {})
+
+    difference, se = driver.compare(scores(-5.0), scores(-6.0), "study")
+    assert difference == pytest.approx(35.0) and se == pytest.approx(0.0)
+    difference, se = driver.compare(scores(-5.0, 3.0), scores(-6.0, 4.0), "study")
+    assert difference == pytest.approx(35.0) and se == pytest.approx(5.0)
+    assert driver.compare({}, scores(-6.0), "study") is None
+
+
+def test_rescoring_keeps_what_the_archive_cannot_say_and_replaces_the_rest():
+    """Divergences and timings describe the fit and are not archived; the scores are recomputed."""
+    from examples.malaria.rescore import merge
+
+    record = {
+        "index": 3,
+        "metrics": {
+            "posterior": {
+                "study.elpd_holdout": -190.0,
+                "study.elpd_loo_train": -816.0,
+                "divergences": 2.0,
+                "mcmc_seconds": 6000.0,
+                "study.n_divergent": 2.0,
+                "study.samples.npz": {"artifact": "artifacts/0003-posterior.study.samples.npz.npz"},
+                "study.fitted_train": {"artifact": "artifacts/0003-posterior.study.fitted_train.csv"},
+            }
+        },
+    }
+    rescored = {
+        "metrics": {
+            "study.elpd_holdout": -189.2,
+            "study.elpd_loo_train": -731.5,
+            "divergences": 0.0,
+            "mcmc_seconds": 0.0,
+            "study.n_divergent": 0.0,
+            "study.chain_weights": (0.5, 0.5),
+        },
+        "artifacts": {},
+    }
+    written = {"study.fitted_train": {"artifact": "artifacts/0003-posterior.study.fitted_train.csv", "new": True}}
+    merged = merge(record, rescored, ("study",), written)["metrics"]["posterior"]
+    assert merged["study.elpd_holdout"] == -189.2 and merged["study.elpd_loo_train"] == -731.5
+    assert merged["divergences"] == 2.0 and merged["mcmc_seconds"] == 6000.0 and merged["study.n_divergent"] == 2.0
+    assert merged["study.chain_weights"] == [0.5, 0.5]
+    assert merged["study.fitted_train"]["new"]
+    assert merged["study.samples.npz"] == record["metrics"]["posterior"]["study.samples.npz"]
+
+
+RESCORE_META = {
+    "splits": ["study"],
+    "holdout_seed": 42,
+    "n_studies": 3,
+    "warmup": 150,
+    "samples": 150,
+    "chains": 4,
+    "seed": 0,
+}
+
+
+def test_rescoring_uses_the_inputs_the_round_was_fitted_to():
+    from examples.malaria.rescore import budget_of
+
+    recorded = {"table": "/data/t.csv", "eir_priors": "/data/e.csv", "mortality": None, "max_parameters": 50}
+    budget = budget_of(RESCORE_META | recorded)
+    assert (budget.table, budget.eir_priors, budget.mortality, budget.max_parameters) == (
+        "/data/t.csv",
+        "/data/e.csv",
+        None,
+        50,
+    )
+    # given inputs override what is recorded -- the table moved, say
+    assert budget_of(RESCORE_META | recorded, {"table": "/moved/t.csv"}).table == "/moved/t.csv"
+
+
+def test_rescoring_refuses_a_round_that_does_not_record_its_inputs():
+    from examples.malaria.rescore import budget_of
+
+    with pytest.raises(ValueError, match="--table.*--max-parameters"):
+        budget_of(RESCORE_META)
+    given = {"table": "/t.csv", "eir_priors": "/e.csv", "mortality": None, "max_parameters": 200}
+    assert budget_of(RESCORE_META, given).table == "/t.csv"
+
+
+def test_a_round_not_wholly_rescored_is_not_stamped(tmp_path):
+    """A candidate whose chains are not archived keeps its old scores, and the round its old stamp."""
+    import asyncio
+    import json
+
+    from examples.malaria.rescore import rescore
+
+    inputs = {"table": "/t.csv", "eir_priors": "/e.csv", "mortality": None, "max_parameters": 200}
+    (tmp_path / "fit.json").write_text(json.dumps(RESCORE_META | inputs))
+    record = {"index": 0, "digest": "x", "ok": True, "model": "x", "metrics": {"posterior": {}}, "errors": {}}
+    (tmp_path / "report.jsonl").write_text(json.dumps(record) + "\n")
+    assert asyncio.run(rescore(tmp_path, 1, False)) == tmp_path / "report.jsonl"
+    meta = json.loads((tmp_path / "fit.json").read_text())
+    assert "scoring" not in meta and "rescored_at" not in meta
+    # and a round lacking its inputs is not touched at all
+    (tmp_path / "fit.json").write_text(json.dumps(RESCORE_META))
+    assert asyncio.run(rescore(tmp_path, 1, False)) is None
+    assert json.loads((tmp_path / "fit.json").read_text()) == RESCORE_META
+
+
+def test_fit_json_records_the_inputs_rescoring_needs(tmp_path):
+    import argparse
+    import json
+
+    from examples.malaria.rescore import INPUTS, budget_of
+
+    from examples.malaria.fit import Budget
+
+    budget = Budget(table="/t.csv", eir_priors="/e.csv", mortality="/m.csv", max_parameters=77)
+    settings = argparse.Namespace(out=tmp_path, holdout_seed=42, n_studies=3)
+    meta = json.loads(driver.fit_record(settings, ("study",), budget).read_text())
+    restored = budget_of(meta)
+    assert all(getattr(restored, name) == getattr(budget, name) for name in INPUTS)
+
+
 def test_the_table_pairs_on_the_split_it_ranks_on():
     """Two constants that would be a silent bug if they ever disagreed."""
     assert driver.RANK == f"posterior.{driver.RANKED_SPLIT}.elpd_holdout"
@@ -911,3 +1039,18 @@ def test_an_absorbing_terminal_class_is_refused():
     with use_backend("numpy"):
         with pytest.raises(ValueError, match="absorbing"):
             age_proportions(ages, mu)
+
+
+def test_the_arviz_stamp_is_written_so_arviz_does_not_race_to_write_it(tmp_path, monkeypatch):
+    """Concurrent fits renaming arviz's one shared `daily_warning.tmp` fail on import."""
+    import datetime
+
+    from examples.malaria.runner import stamp_arviz
+
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
+    stamp_arviz()
+    stamp_arviz()  # a stamp already there is overwritten, not an error
+
+    stamp = tmp_path / "arviz" / "daily_warning"
+    assert stamp.read_text() == datetime.date.today().isoformat()
+    assert list(stamp.parent.iterdir()) == [stamp]

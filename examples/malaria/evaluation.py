@@ -28,9 +28,8 @@ it identically. The scratch seeds are different models and keep their rows.
 import argparse
 from pathlib import Path
 
-from examples.estimators import elpd_diff
 from examples.malaria import frontier, sweep
-from examples.malaria.__main__ import RANKED_SPLIT, pointwise
+from examples.malaria.__main__ import RANKED_SPLIT, compare, pointwise
 
 #: standard errors a paired difference must clear to be marked. Two is the
 #: conventional ~95%; `estimators.elpd_diff` would ask for nearer four on a fold
@@ -93,8 +92,11 @@ def ranked(rows: list[dict]) -> list[dict]:
 
 
 def differences(row: dict, reference: dict) -> tuple[tuple[float, float], ...]:
-    """`(difference, se)` from `reference` on each of `FOLDS`."""
-    return tuple(elpd_diff(a, b) for a, b in zip(vectors(row), vectors(reference)))
+    """`(difference, se)` from `reference` on each of `FOLDS`, Monte Carlo error included."""
+    for each in (row, reference):
+        vectors(each)  # refuses a report that predates the vectors, by name
+    found = tuple(compare(row["scores"], reference["scores"], RANKED_SPLIT, fold) for fold in FOLDS)
+    return found  # type: ignore[return-value]
 
 
 def verdict(difference: float, se: float) -> int:

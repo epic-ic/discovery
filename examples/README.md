@@ -159,11 +159,12 @@ one. The subprocess boundary is still there, for the reason it always was: model
 source written by a language model does not run in the process holding the
 results.
 
-The `<=20y` study table and the site EIR priors are **not in this repository and
-not on this machine**. Point the example at them:
+The `<=20y` study table and the site EIR priors are **not in this repository**.
+They are read from the same sibling checkout, `../msinf/artifacts/inputs/`
+(`study_data_2014.csv` is already truncated to 20y), or from wherever these say:
 
 ```sh
-export MALARIA_TABLE=/path/to/study_data_2014_age_le20.csv
+export MALARIA_TABLE=/path/to/study_data_2014.csv
 export MALARIA_EIR_PRIORS=/path/to/eir_site_priors_griffin2014.csv
 ```
 
@@ -304,11 +305,57 @@ worth looking at are often the ones that failed.
 
 ### The fit
 
-**One fit per split per candidate**, at roughly 20 minutes each: 4 chains, 400
-warmup, 400 draws, f64. f64 is not optional -- a novel curve family at f32
+**One fit per split per candidate**: 8 chains, 150 warmup, 150 draws, f64 -- the
+screen -- and 400 + 400 to confirm a candidate worth believing (`fit.Budget` is
+the one place either is set). f64 is not optional -- a novel curve family at f32
 through two sequential scan recursions produces NaNs, and the scoring pass
-re-runs those recursions once per retained draw. `--fit-timeout` defaults to
-20min × splits × 3.
+re-runs those recursions once per draw. `--fit-timeout` defaults to
+`FIT_MINUTES` × splits × 3, where `FIT_MINUTES` is Griffin's measured screen.
+
+#### Convergence and predictive scoring
+
+Large R-hat indicates that chains have not converged. Check numerical accuracy
+before treating separated chains as evidence for biological alternatives:
+the old 10-node biting-heterogeneity quadrature creates artificial ripples in
+the EIR response and can produce spurious modes. New templates use msinf's
+40-node default. Adequate warmup, sampling and checks across dispersed starts
+are still necessary; a low R-hat cannot detect a mode no chain visited.
+
+The fits start chains apart (`griffin_jitter`: Griffin's values displaced per
+chain on the unconstrained scale). Predictive scoring uses each chain on its
+own (`msinf.evaluate.score`, `combine_chains="stack"`). This changes predictive
+weights and does not establish posterior convergence:
+
+* *Pooled chains make a poor leaderboard.* PSIS-LOO over draws from two modes is
+  dominated by whichever mode fits the left-out unit worst, so a pooled training
+  LOO falls below every one of its own chains', and a candidate with one chain in
+  a poor mode reads as far behind one that is ahead of it chain by chain.
+* *The chains are weighted by stacking* (Yao, Vehtari & Gelman 2022) on their
+  training leave-one-out, Dirichlet(1.5)-regularised so that chains in the same
+  mode share their weight. A chain stuck somewhere the training rows reject
+  gets none; chains that predict alike are not counted twice.
+* *Leave-one-out leaves a unit out given the rest of its study.* The fitted
+  likelihood shares one study effect across a study's units, so the ratio that
+  removes unit *i* is `p(y_i | y_{study,-i}, θ)`, not the unit's marginal
+  (Bürkner, Gabry & Vehtari 2021).
+* *Stacking does not make the held-out score independent of luck.* Per-chain
+  training LOO is too noisy to tell apart modes that differ by a few nats held
+  out, so which modes a fit's chains happened to find moves its total. Every
+  total therefore carries a Monte Carlo error, `_mcse`, from a
+  leave-one-chain-out jackknife, and every paired difference -- `vs best`,
+  `rounds`, `feedback` -- adds both fits' to its error over units. More chains
+  shrink it; nothing else on offer does.
+
+A small lead between screened fits can depend on which regions the chains
+explored. Confirm it with 400 + 400 and acceptable convergence diagnostics.
+
+Rounds scored before this (`fit.json` without `"scoring"`) are not ranked
+against rounds scored after it. The chains are archived, so they need no
+refit, only a re-score:
+
+```sh
+uv run python -m examples.malaria.rescore runs/beat    # keeps report.pooled.jsonl and artifacts.pooled/
+```
 
 Every number comes from `msinf.evaluate`, the same entry point msinf's own
 `+experiment=holdout_*` runs go through. If a candidate's `elpd_holdout` were
@@ -317,12 +364,17 @@ not be measuring what the report claims.
 
 | metric | what it answers |
 | --- | --- |
-| `<split>.elpd_holdout`, `_incidence`, `_prevalence` | held-out density with the random effects marginalised exactly as the fitted likelihood marginalises them. Prevalence is scored per row; incidence per **cell**, since `v_jk` does not factorise. `_per_cell` and `_per_row` are the same numbers per unit. |
+| `<split>.elpd_holdout`, `_incidence`, `_prevalence` | held-out density under the chain-stacked predictive. Each unit's study effect is integrated out on its own, as for a unit of a study not yet seen; the fitted likelihood integrates it once per study. Prevalence is scored per row; incidence per **cell**, since `v_jk` does not factorise. `_per_cell` and `_per_row` are the same numbers per unit. `_pooled` is what equal weight per draw scores. |
 | `<split>.elpd_holdout_se` | that total's standard error over its units, so a total is not read as if it were exact. |
+| `<split>.elpd_*_mcse` | how much that total moves with which chains happened to run: a leave-one-chain-out jackknife. Added to every paired difference's error. |
+| `<split>.chain_weights`, `effective_chains` | each chain's stacking weight, from training LOO alone, and `1 / Σw²`. |
 | `<split>.pointwise_holdout_*` | the per-unit vectors the totals sum, in the fold's own order — the only vector-valued metrics here. Two candidates under the same split line up elementwise, which is what lets the table's `vs best` column pair them. |
 | `<split>.coverage90_holdout_*` | how often the held-out count fell inside the 90% predictive interval. |
+| `<split>.elpd_loo_train`, `pointwise_loo_*`, `loo_khat_over_0p7` | PSIS-LOO on the training units, each left out given the rest of its study, within each chain and stacked: the training score that does not reward an extra parameter for its own sake, and the one agents are ranked on. The last counts units whose estimate is unreliable. `elpd_loo_train_pooled` is the cross-chain PSIS, kept to show what it did. |
+| artifacts `<split>.fitted_train`, `<split>.fitted_holdout` | every observed row beside `fitted`, its expected rate with its own study's effect as the fit inferred it, and its 5/50/95% posterior predictive (study effects redrawn, as for a new study), randomised PIT and elpd, as CSV. The training one is what `feedback.py` shows agents. |
 | `<split>.kl.<parameter>`, `kl_min`, `unidentified` | the information the data added to each of the *candidate's own* parameters, in nats, unconstrained. The scaffolding's parameters are excluded: they are identical for every candidate and counting them would flatter a model that declared nothing. |
-| `rhat_max`, `ess_tail_min`, `divergences` | the worst of the splits, not the average: a candidate that converged under one fold and not another has not converged. |
+| `rhat_max`, `ess_tail_min`, `divergences` | the worst of the splits, not the average. `rhat_max` is ordinary split R-hat across every sampled coordinate, including site EIRs and study effects. High R-hat indicates non-convergence; predictive stacking does not resolve it. |
+| `<split>.rhat.<parameter>`, `<split>.rhat_rank.<parameter>`, `rhat_rank_max` | ordinary split and ArviZ rank-normalized R-hat per scalar coordinate, with the worst rank value over all coordinates and splits. Both methods are included in the complete `<split>.posterior` CSV artifact. |
 | `mcmc_seconds`, `total_seconds`, `parameters` | what it cost, and how much of it the candidate declared. |
 
 Prior draws for the identifiability comparison are taken with the candidate's
@@ -333,21 +385,184 @@ numerically hostile and none of them wanted.
 ### Reading a run
 
 ```
-  #     from  elpd/study elpd/age_b cover90  kl_min unid  rhat ess_tail   div   mins pars
-  6  scratch      -412.7     -388.1   0.905    1.21    0  1.01      412     0   38.2    7
-  9  griffin      -418.3     -391.4   0.917    0.44    0  1.02      288     3   61.7   19
-  0*  scratch     -466.9     -452.0   0.882    2.31    0  1.01      501     0   31.4    3
-  1*  griffin     -421.5     -397.6   0.911    0.31    1  1.03      201     8   58.9   18
-  4  griffin      GateError: prevalence in the 2-10y window is flat in EIR: ...
+  #      from  elpd/study     vs best cover90  kl_min unid  rhat chains ess_tail   div   mins pars
+  6   griffin      -188.2         ref   0.905    0.44    0  1.21    6.8      412     0   92.4   19
+  0*  griffin      -189.6       -1+-2   0.917    0.31    1  3.52    4.1      201     0  101.7   18
+  9   griffin      -195.0       -7+-3   0.882    1.21    0  1.01    7.9      501     3   88.3   22
+  4   griffin GateError: prevalence in the 2-10y window is flat in EIR: ...
 ```
 
-Ranked on the age-band split; `*` marks the models the searches started from,
-fitted alongside their proposals so the run says whether either search beat what
-it began with, and `from` says which search found a row. Everything, model
-source included, is in `runs/malaria/report.jsonl`.
+Ranked on the study split; `vs best` pairs each row with the top one, and
+`chains` is how many chains' worth of stacking weight a score rests on. `*`
+marks the models the searches started from, fitted alongside their proposals so
+the run says whether either search beat what it began with, and `from` says
+which search found a row. Everything, model source included, is in
+`runs/malaria/report.jsonl`.
 
 ### Not yet: the analysis bench
 
 There is no `--analysis`. What an agent wants here is not birthdates' pandas
 namespace but a simulator bench -- run the candidate, look at the emergent
-curves, check them against the gates before proposing -- and that is deferred.
+curves, check them against the gates before proposing -- and that is deferred
+here. The coding agents below get one: a sandbox that runs the candidate and
+the gates.
+
+### Searching for a better model
+
+Coding agents propose, the fits come back -- from this machine or from the
+cluster -- and every new round reads what the finished ones found. A **round** is a directory, and the steps never have to happen on
+the same machine or at the same time:
+
+```text
+runs/beat/r01/
+  proposals/            drawn: 0000-griffin.py is the incumbent, then one file per kept proposal
+  feedback/             what this round's agents were shown, if it had --history
+  transcripts.jsonl     every agent's session, sessions/ the raw streams
+  report.jsonl          fitted: every candidate's scores, beside artifacts/ and fit.json
+```
+
+**Setup, once.** The OpenCode agents draw on GLM-flash under llama.cpp on a
+Slurm node -- four slots of 196 608 tokens each. `opencode.json` holds its url,
+limits and reasoning variants, and every agent's own config is built from it.
+
+```sh
+uv sync --group examples --group malaria
+export LLM_API_KEY=...                                    # the llama.cpp server's key
+curl -s -H "Authorization: Bearer $LLM_API_KEY" http://127.0.0.1:8001/v1/models
+curl -s -H "Authorization: Bearer $LLM_API_KEY" http://127.0.0.1:8001/props \
+    | python -c "import json,sys; d=json.load(sys.stdin); print(d['total_slots'], d['default_generation_settings']['n_ctx'])"
+# 4 196608
+```
+
+**(a) OpenCode proposals, fitted here.**
+
+```sh
+R=runs/beat/r01
+uv run python -m examples.malaria.opencode --agents 8 --concurrency 4 --out $R
+uv run python -m examples.malaria --proposals $R/proposals --out $R --concurrency 2
+uv run python -m examples.malaria.rounds runs/beat
+```
+
+`--concurrency 4` matches the server's slots; more agents queue. Each agent may
+run for four hours (`--session-timeout`, in seconds) and is told so, with no cap
+on tool calls or thinking, at the `max` reasoning variant (`--variant high` for
+less, `''` for the model's default). A local fit is eight chains of one thread
+each, so `--concurrency` on the fit is a question of cores and memory.
+
+**(b) OpenCode proposals, fitted on the cluster.** The head node,
+`wpia-lxhn.hpc.dide.ic.ac.uk`, shares its filesystem with every compute node
+but not with this machine, so `remote.sh` copies a round up, submits it, and
+copies the report back. A node runs `cpus / 8` fits at once: 12 on 96 CPUs.
+
+```sh
+examples/malaria/slurm/remote.sh code             # once, and after changing code: copies this checkout and ../msinf up, uv syncs
+R=runs/beat/r02
+uv run python -m examples.malaria.opencode --agents 8 --out $R --history runs/beat
+examples/malaria/slurm/remote.sh submit $R        # sbatch examples/malaria/slurm/fit.sbatch, log in $R/slurm-<job>.out
+examples/malaria/slurm/remote.sh status
+examples/malaria/slurm/remote.sh fetch $R         # once the job is done
+```
+
+`MALARIA_HOST`, `MALARIA_REMOTE` (the checkout there, relative to `~`, default
+`code/discovery`) and `MALARIA_SBATCH` (extra flags, e.g. `--partition=x
+--mem=300G`) configure it; `DRY_RUN=1` prints the commands instead. On the
+cluster itself, skip `remote.sh` and run `sbatch examples/malaria/slurm/fit.sbatch $R`
+from the checkout. Check the first job's memory with
+`sacct -j <job> -o MaxRSS,Elapsed` before trusting a full node, and lower the
+fits per node with `CONCURRENCY=<n>` if it runs short.
+
+**(c) Codex on luna.** Subscription auth, `gpt-6-luna` at high reasoning effort,
+four hours per agent:
+
+```sh
+uv run python -m examples.malaria.codex --agents 8 --concurrency 4 --out runs/beat/r03 --history runs/beat
+```
+
+`--model` and `--reasoning-effort` override both. The round is fitted exactly
+as in (a) or (b).
+
+**(d) A loop.** Draw a round while the last one is still fitting; each round's
+feedback is built from whichever rounds have come back:
+
+```sh
+for k in 04 05 06 07 08; do
+    for done in runs/beat/r*/; do examples/malaria/slurm/remote.sh fetch "${done%/}" 2>/dev/null || true; done
+    uv run python -m examples.malaria.opencode --agents 8 --out runs/beat/r$k --history runs/beat
+    examples/malaria/slurm/remote.sh submit runs/beat/r$k
+done
+```
+
+**(e) Has anything beaten Griffin?** `rounds` pairs every candidate with the
+incumbent fitted in *its own* round -- same budget, same machine -- on the
+held-out fold, the training fold and training LOO, and groups rounds fitted
+differently apart. `!` marks a difference more than two standard errors from
+zero. The screen is 150 warmup + 150 draws; a win is one that survives a refit
+at 400 + 400:
+
+```sh
+uv run python -m examples.malaria.rounds runs/beat
+uv run python -m examples.malaria.rounds runs/beat --promote 3 --to runs/beat/confirm-01
+examples/malaria/slurm/remote.sh submit runs/beat/confirm-01 --warmup 400 --samples 400
+examples/malaria/slurm/remote.sh fetch runs/beat/confirm-01
+uv run python -m examples.malaria.rounds runs/beat
+```
+
+`--promote` ranks by training LOO and never by the held-out fold, which would
+make the confirmation fold the selection fold. A second holdout seed
+(`--holdout-seed 7` on the fit) says whether a lead depends on which three
+studies were drawn -- but it is not unseen data: the agents' feedback held those
+studies as training rows. Done means a held-out lead past `!` at 400 + 400 --
+its error carrying both fits' Monte Carlo error -- no divergences, and no more
+unidentified parameters than Griffin. Posterior inference also requires
+acceptable convergence diagnostics. Chains trapped in separate modes require
+investigation, including the accuracy of the numerical quadrature.
+
+New candidates use msinf's default 40-node biting-heterogeneity quadrature.
+Historical proposals embed their original constants. To copy one round onto
+the current grid before refitting:
+
+```sh
+uv run python -m examples.malaria.quadrature runs/beat/r06/proposals --out runs/beat/r06-het40/proposals
+examples/malaria/slurm/remote.sh code
+examples/malaria/slurm/remote.sh submit runs/beat/r06-het40 --warmup 400 --samples 400
+```
+
+This changes the fitted likelihood and requires new sampling. `rescore` uses
+each archive's original model source and cannot apply this correction to its draws.
+
+#### What an agent is given
+
+Each sandbox, under `$AGENTIC_SANDBOX` (default `/tmp/mx`), holds the starting
+model, `BRIEF.md` (what it will be fitted to and scored on), the training rows
+in `data/`, a venv with numpy, pandas, jax, numpyro and dmeq, `check.py` -- the
+runner's own `gates.check`, so no fit is spent on a candidate a gate would
+refuse -- and with `--history`, `feedback/`:
+
+* `FEEDBACK.md`: a leaderboard by training leave-one-out (per chain, stacked,
+  each unit left out given the rest of its study) paired against the incumbent
+  with an error that includes the chains', where the incumbent misses the
+  training rows, and why the failed candidates failed. Rounds scored before the
+  current scoring are left out until `rescore` has been run on them;
+* `incumbent/` and `candidates/<rank>-*/`: each one's blocks in `proposal.py`'s
+  format, its posterior, `fitted_train.csv` -- every training row's observed
+  rate beside its fitted rate with its own study's effect and its 5/50/95%
+  posterior predictive, PIT and elpd, from the candidate's own curves -- and a
+  residual summary by stream, age band and study. `obs/fit` there is the misfit
+  the mechanism owns; the predictive columns redraw the study effect and so
+  also carry the between-study spread every candidate shares. Sites whose
+  chains disagree are listed with each chain's weight. `posterior.csv` includes
+  training-site EIR coordinates and both R-hat methods; `provenance.json` identifies
+  the source round and candidate. The incumbent also gets msinf's fitted curves
+  over age as PNGs, using the quadrature embedded in its fitted source.
+
+**What it is never given is the held-out fold** -- not its rows, not any
+candidate's held-out score, not a posterior or plot from a fit that saw it.
+The pack is built from an allowlist of training-fold numbers, rounds fitted
+under another split are skipped, and `tests/test_feedback.py` plants a sentinel
+in every held-out field and checks it never reaches the pack. The ranking is
+decided on 35 held-out units; agents tuning against them would make it mean
+nothing. That is also why msinf's own whole-table Griffin fits are for
+cross-checks only: they saw every study, the held-out ones included.
+
+`uv run python -m examples.malaria.feedback runs/beat --out /tmp/pack` writes
+the pack on its own, to read what agents will be shown.
