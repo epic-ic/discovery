@@ -70,6 +70,7 @@ from msinf.config import resolve_priors
 
 from discovery.model import Model
 
+from examples.malaria.quadrature import constants
 from examples.malaria.starts import (
     curves_scratch,
     documentation,
@@ -241,20 +242,10 @@ from typing import Any, NamedTuple
 Array = Any'''
 
 #: the heterogeneity quadrature. Numerical constants rather than a claim about
-#: malaria, so they are fixed at both targets and written here rather than
-#: extracted: dmeq builds them inline inside `_solve`, which is the one function
-#: not lifted verbatim. A wrong digit fails the log-density pin.
-QUADRATURE = '''\
-#: 10-point Gauss-Hermite quadrature over the log-normal heterogeneity in biting
-#: rate. `s2` is its variance; `zeta` below is the per-node EIR multiplier.
-GH_NODES = (
-    -4.8594628, -3.5818235, -2.4843258, -1.4659891, -0.4849357,
-    0.4849357, 1.4659891, 2.4843258, 3.5818235, 4.8594628,
-)
-GH_WEIGHTS = (
-    4.310653e-06, 7.580709e-04, 1.911158e-02, 1.354837e-01, 3.446423e-01,
-    3.446423e-01, 1.354837e-01, 1.911158e-02, 7.580709e-04, 4.310653e-06,
-)'''
+#: malaria, so they are fixed at both targets and rendered from msinf's default
+#: grid. dmeq's own 10-node default can create spurious EIR modes. The complete
+#: candidate/reference log-density test pins this shared grid too.
+QUADRATURE = constants()
 
 #: Griffin's driver: everything `dmeq._solve` does other than build the age grid
 #: and the demography. The one piece of the model not lifted verbatim, because

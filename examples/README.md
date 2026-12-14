@@ -312,19 +312,19 @@ through two sequential scan recursions produces NaNs, and the scoring pass
 re-runs those recursions once per draw. `--fit-timeout` defaults to
 `FIT_MINUTES` × splits × 3, where `FIT_MINUTES` is Griffin's measured screen.
 
-#### Why the chains do not agree, and what is scored instead
+#### Convergence and predictive scoring
 
-The posterior can have modes NUTS does not cross: a site whose curves fit about
-as well at two transmission levels, each with its own immunity parameters and
-every other site's EIR shifted to match. A large r-hat is then not a sampler
-that needs longer. Chains that all start from one point -- msinf's own
-`init_strategy: griffin` -- fall into one basin and report an r-hat near 1,
-because r-hat compares chains and cannot see a mode none of them visited.
+Large R-hat indicates that chains have not converged. Check numerical accuracy
+before treating separated chains as evidence for biological alternatives:
+the old 10-node biting-heterogeneity quadrature creates artificial ripples in
+the EIR response and can produce spurious modes. New templates use msinf's
+40-node default. Adequate warmup, sampling and checks across dispersed starts
+are still necessary; a low R-hat cannot detect a mode no chain visited.
 
-The fits here therefore start chains apart (`griffin_jitter`: Griffin's values,
-displaced per chain on the unconstrained scale), so more than one mode is found,
-and **score each chain on its own** (`msinf.evaluate.score`,
-`combine_chains="stack"`):
+The fits start chains apart (`griffin_jitter`: Griffin's values displaced per
+chain on the unconstrained scale). Predictive scoring uses each chain on its
+own (`msinf.evaluate.score`, `combine_chains="stack"`). This changes predictive
+weights and does not establish posterior convergence:
 
 * *Pooled chains make a poor leaderboard.* PSIS-LOO over draws from two modes is
   dominated by whichever mode fits the left-out unit worst, so a pooled training
@@ -346,8 +346,8 @@ and **score each chain on its own** (`msinf.evaluate.score`,
   `rounds`, `feedback` -- adds both fits' to its error over units. More chains
   shrink it; nothing else on offer does.
 
-A small lead between two screened fits is therefore partly which modes their
-chains found, which is one more reason a win is only a win at 400 + 400.
+A small lead between screened fits can depend on which regions the chains
+explored. Confirm it with 400 + 400 and acceptable convergence diagnostics.
 
 Rounds scored before this (`fit.json` without `"scoring"`) are not ranked
 against rounds scored after it. The chains are archived, so they need no
@@ -373,7 +373,8 @@ not be measuring what the report claims.
 | `<split>.elpd_loo_train`, `pointwise_loo_*`, `loo_khat_over_0p7` | PSIS-LOO on the training units, each left out given the rest of its study, within each chain and stacked: the training score that does not reward an extra parameter for its own sake, and the one agents are ranked on. The last counts units whose estimate is unreliable. `elpd_loo_train_pooled` is the cross-chain PSIS, kept to show what it did. |
 | artifacts `<split>.fitted_train`, `<split>.fitted_holdout` | every observed row beside `fitted`, its expected rate with its own study's effect as the fit inferred it, and its 5/50/95% posterior predictive (study effects redrawn, as for a new study), randomised PIT and elpd, as CSV. The training one is what `feedback.py` shows agents. |
 | `<split>.kl.<parameter>`, `kl_min`, `unidentified` | the information the data added to each of the *candidate's own* parameters, in nats, unconstrained. The scaffolding's parameters are excluded: they are identical for every candidate and counting them would flatter a model that declared nothing. |
-| `rhat_max`, `ess_tail_min`, `divergences` | the worst of the splits, not the average. Across chains that settled in different modes r-hat is large by construction; read it beside `effective_chains`. |
+| `rhat_max`, `ess_tail_min`, `divergences` | the worst of the splits, not the average. `rhat_max` is ordinary split R-hat across every sampled coordinate, including site EIRs and study effects. High R-hat indicates non-convergence; predictive stacking does not resolve it. |
+| `<split>.rhat.<parameter>`, `<split>.rhat_rank.<parameter>`, `rhat_rank_max` | ordinary split and ArviZ rank-normalized R-hat per scalar coordinate, with the worst rank value over all coordinates and splits. Both methods are included in the complete `<split>.posterior` CSV artifact. |
 | `mcmc_seconds`, `total_seconds`, `parameters` | what it cost, and how much of it the candidate declared. |
 
 Prior draws for the identifiability comparison are taken with the candidate's
@@ -512,8 +513,22 @@ make the confirmation fold the selection fold. A second holdout seed
 studies were drawn -- but it is not unseen data: the agents' feedback held those
 studies as training rows. Done means a held-out lead past `!` at 400 + 400 --
 its error carrying both fits' Monte Carlo error -- no divergences, and no more
-unidentified parameters than Griffin. Not `rhat` at 1.01: across chains that
-found different modes it cannot be.
+unidentified parameters than Griffin. Posterior inference also requires
+acceptable convergence diagnostics. Chains trapped in separate modes require
+investigation, including the accuracy of the numerical quadrature.
+
+New candidates use msinf's default 40-node biting-heterogeneity quadrature.
+Historical proposals embed their original constants. To copy one round onto
+the current grid before refitting:
+
+```sh
+uv run python -m examples.malaria.quadrature runs/beat/r06/proposals --out runs/beat/r06-het40/proposals
+examples/malaria/slurm/remote.sh code
+examples/malaria/slurm/remote.sh submit runs/beat/r06-het40 --warmup 400 --samples 400
+```
+
+This changes the fitted likelihood and requires new sampling. `rescore` uses
+each archive's original model source and cannot apply this correction to its draws.
 
 #### What an agent is given
 
@@ -535,8 +550,10 @@ refuse -- and with `--history`, `feedback/`:
   residual summary by stream, age band and study. `obs/fit` there is the misfit
   the mechanism owns; the predictive columns redraw the study effect and so
   also carry the between-study spread every candidate shares. Sites whose
-  chains split between modes are listed with each chain's weight. The incumbent
-  also gets msinf's fitted curves over age as PNGs.
+  chains disagree are listed with each chain's weight. `posterior.csv` includes
+  training-site EIR coordinates and both R-hat methods; `provenance.json` identifies
+  the source round and candidate. The incumbent also gets msinf's fitted curves
+  over age as PNGs, using the quadrature embedded in its fitted source.
 
 **What it is never given is the held-out fold** -- not its rows, not any
 candidate's held-out score, not a posterior or plot from a fit that saw it.

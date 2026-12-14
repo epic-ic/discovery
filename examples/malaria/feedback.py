@@ -36,9 +36,11 @@ extra parameter, and says so.
 """
 
 import argparse
+import ast
 import json
 import shutil
 from hashlib import sha256
+from datetime import datetime
 from pathlib import Path
 from textwrap import dedent
 
@@ -49,6 +51,7 @@ from discovery import report
 from discovery.model import Model
 
 from examples.malaria import data
+from examples.malaria.convergence import posterior_summary
 from examples.malaria.__main__ import RANKED_SPLIT, compare
 from examples.malaria.fit import SCORING, scoring_of
 from examples.malaria.initial import STARTS
@@ -77,14 +80,11 @@ TRAIN = (
     "unidentified",
     "kl_min",
     "rhat_max",
+    "rhat_rank_max",
     "ess_tail_min",
     "divergences",
     "mcmc_seconds",
 )
-
-#: posterior sites left out of the summary: one value per site or per study,
-#: which is the observational model's business rather than the mechanism's
-VECTORS = ("log_eir", "ft_study")
 
 #: the age bands the residual summary groups by, in years
 BANDS = (0, 1, 2, 5, 10, 15, 21)
@@ -111,6 +111,27 @@ def digest(source: str) -> str:
 
 #: the incumbent as every round fits it, at either target
 INCUMBENTS = {digest(source) for (_, start), source in STARTS.items() if start == "griffin"}
+
+
+def mechanism_digest(source: str) -> str:
+    """Recognise historical incumbents after only their fixed quadrature changed."""
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return ""
+    tree.body = [
+        node for node in tree.body
+        if not (isinstance(node, ast.Assign) and any(
+            isinstance(target, ast.Name) and target.id in {"GH_NODES", "GH_WEIGHTS"}
+            for target in node.targets
+        ))
+    ]
+    return digest(ast.dump(tree, include_attributes=False))
+
+
+INCUMBENT_MECHANISMS = {
+    mechanism_digest(source) for (_, start), source in STARTS.items() if start == "griffin"
+}
 
 
 def finished(paths) -> list[Path]:
@@ -162,7 +183,8 @@ def candidates(paths, split: str | None = None) -> list[dict]:
                     "index": record["index"],
                     "ok": record["ok"],
                     "digest": record["digest"],
-                    "incumbent": record["digest"] in INCUMBENTS,
+                    "incumbent": record["digest"] in INCUMBENTS
+                    or mechanism_digest(record["model"]) in INCUMBENT_MECHANISMS,
                     "source": record["model"],
                     "scores": flatten(record),
                     "errors": record["errors"],
@@ -247,35 +269,28 @@ def chains(samples: Path) -> dict[str, np.ndarray]:
     }
 
 
-def posterior(samples: Path, scores: dict) -> pd.DataFrame:
-    """Median, 90% interval and split r-hat of every scalar the fit sampled, with its KL where scored."""
-    from numpyro.diagnostics import split_gelman_rubin
-
-    out = []
-    for name, draws in chains(samples).items():
-        if name in VECTORS or draws.ndim != 2:
-            continue
-        q05, q50, q95 = np.quantile(draws, [0.05, 0.5, 0.95])
-        rhat = float(split_gelman_rubin(draws)) if draws.shape[0] > 1 else float("nan")
-        out.append(
-            {
-                "parameter": name,
-                "median": q50,
-                "q05": q05,
-                "q95": q95,
-                "rhat": rhat,
-                "kl": scores.get(f"{KIND}.kl.{name}"),
-            }
-        )
-    return pd.DataFrame(out)
+def posterior(samples: Path, scores: dict, training: pd.DataFrame | None = None) -> pd.DataFrame:
+    """Both R-hat methods for every coordinate; feedback includes only training sites."""
+    rows = posterior_summary(chains(samples))
+    for row in rows:
+        row["kl"] = scores.get(f"{KIND}.kl.{row['parameter']}")
+    if training is not None:
+        sites = {f"log_eir[{index}]" for index in training["site_i"].astype(int).unique()}
+        # Treatment uses full-table study indices, which this training frame
+        # cannot reconstruct. All coordinates remain in the report artifact.
+        rows = [
+            row for row in rows
+            if (not row["parameter"].startswith("log_eir[") or row["parameter"] in sites)
+            and not row["parameter"].startswith("ft_study[")
+        ]
+    return pd.DataFrame(rows)
 
 
 def mixing(samples: Path, frame: pd.DataFrame, weights=None, threshold: float = 1.1) -> str:
     """The training sites whose EIR the chains disagree about, one line each.
 
-    A site whose curves fit about equally well at two transmission levels
-    leaves its chains in two modes, and NUTS does not cross between them. Each
-    chain's weight in the scored predictive is shown beside its EIR. Named from
+    Disagreement can reflect posterior geometry or numerical quadrature error.
+    Each chain's weight in the scored predictive is shown beside its EIR. Named from
     `fitted_train`, so a held-out site, which has no training row, never is.
     """
     from numpyro.diagnostics import split_gelman_rubin
@@ -368,7 +383,7 @@ def residuals(frame: pd.DataFrame) -> str:
     )
 
 
-def trajectories(samples: Path, table: Path, studies, directory: Path) -> None:
+def trajectories(samples: Path, table: Path, studies, directory: Path, het_nodes: int) -> None:
     """msinf's fitted curves over age for the training studies, if it can draw them.
 
     Griffin's mechanism only -- msinf solves dmeq with the core parameters -- so
@@ -378,7 +393,9 @@ def trajectories(samples: Path, table: Path, studies, directory: Path) -> None:
     try:
         from msinf.plotting.trajectories import plot_all_study_trajectories
 
-        drawn = plot_all_study_trajectories(samples, table, outdir=directory, studies=list(studies))
+        drawn = plot_all_study_trajectories(
+            samples, table, outdir=directory, studies=list(studies), het_nodes=het_nodes
+        )
     except Exception as error:  # noqa: BLE001 -- an extra, see above
         print(f"  feedback: no trajectory plots ({type(error).__name__}: {error})")
         return
@@ -390,30 +407,37 @@ def candidate_dir(row: dict, directory: Path, table: Path | None = None, picture
     """One candidate's files: its blocks, posterior, fitted training rows and their misfit."""
     directory.mkdir(parents=True, exist_ok=True)
     (directory / "blocks.py").write_text(blocks(row["source"]))
+    fitted = artifact(row, "fitted_train")
+    frame = pd.read_csv(fitted) if fitted else None
     if samples := artifact(row, "samples.npz"):
-        posterior(samples, allowed(row["scores"])).round(4).to_csv(directory / "posterior.csv", index=False)
-    if fitted := artifact(row, "fitted_train"):
-        frame = pd.read_csv(fitted)
+        posterior(samples, allowed(row["scores"]), frame).round(4).to_csv(directory / "posterior.csv", index=False)
+    if frame is not None:
         frame.to_csv(directory / "fitted_train.csv", index=False)
         text = residuals(frame)
         weights = row["scores"].get(f"posterior.{KIND}.chain_weights")
         if samples and (split := mixing(samples, frame, weights)):
             text += (
-                "\nSites where the chains disagree about transmission -- the curves fit them about as "
-                "well at either level, and NUTS does not cross between the two. In brackets, each "
+                "\nSites where the chains disagree about transmission: this is evidence of poor mixing. "
+                "Check numerical quadrature as well as posterior geometry. In brackets, each "
                 "chain's weight in the scored predictive, set by how well it predicts the training "
                 "rows:\n" + split + "\n"
             )
         (directory / "residuals.txt").write_text(text)
         if pictures and samples and table is not None:
-            trajectories(samples, table, frame["study_index"].unique(), directory)
+            from examples.malaria.quadrature import node_count
+
+            if (nodes := node_count(row["source"])) is not None:
+                trajectories(samples, table, frame["study_index"].unique(), directory, het_nodes=nodes)
+    (directory / "provenance.json").write_text(json.dumps({
+        "round": str(row["round"]), "index": row["index"], "digest": row["digest"],
+    }, indent=2) + "\n")
     (directory / "scores.json").write_text(json.dumps(allowed(row["scores"]), indent=2, default=str) + "\n")
 
 
 def leaderboard(board: list[tuple[dict, tuple | None]]) -> str:
     """The ranked candidates as one aligned table."""
     head = (
-        f"{'candidate':>34} {'vs incumbent':>15} {'pars':>5} {'unid':>5} {'rhat':>5} {'chains':>6} "
+        f"{'candidate':>34} {'vs incumbent':>15} {'pars':>5} {'unid':>5} {'rhat':>5} {'rank':>5} {'chains':>6} "
         f"{'ess_tail':>8} {'div':>4} {'min':>5}"
     )
     lines = [head]
@@ -424,6 +448,7 @@ def leaderboard(board: list[tuple[dict, tuple | None]]) -> str:
             f"{row['label'] + '#' + str(row['index']):>34} {versus:>15} "
             f"{s.get('posterior.parameters', float('nan')):>5.0f} {s.get('posterior.unidentified', float('nan')):>5.0f} "
             f"{s.get('posterior.rhat_max', float('nan')):>5.2f} "
+            f"{s.get('posterior.rhat_rank_max', float('nan')):>5.2f} "
             f"{s.get(f'posterior.{KIND}.effective_chains', float('nan')):>6.1f} "
             f"{s.get('posterior.ess_tail_min', float('nan')):>8.0f} "
             f"{s.get('posterior.divergences', float('nan')):>4.0f} {s.get('posterior.mcmc_seconds', float('nan')) / 60:>5.1f}"
@@ -453,7 +478,15 @@ def write(
     if out.exists():
         shutil.rmtree(out)
     board = ranked(rows)
-    incumbent = next((row for row in rows if row["incumbent"] and row["ok"]), None)
+    def fitted_at(row):
+        recorded = row["fit"].get("fitted_at")
+        if recorded:
+            return datetime.fromisoformat(recorded).timestamp()
+        return (row["round"] / "report.jsonl").stat().st_mtime
+
+    incumbent = max(
+        (row for row in rows if row["incumbent"] and row["ok"]), key=fitted_at, default=None
+    )
     if incumbent is not None:
         candidate_dir(incumbent, out / "incumbent", table, pictures)
     for rank, (row, _) in enumerate(board[:top], 1):
@@ -503,12 +536,13 @@ their prior. {directories}
 
 Leave-one-out here leaves a unit out given the rest of its study, which is what
 removing one unit from this likelihood means: a study's effect is shared by its
-units and the others still inform it. Chains are not pooled. This posterior has
-modes that NUTS does not cross -- chains can settle a site at two different
-transmission levels -- so `rhat` above 1.1 says the model has more than one way
-to fit these rows, not that it was fitted badly. Each chain's draws are scored
-on their own and the chains weighted by stacking on the training rows: `chains`
-is how many chains' worth of weight the score rests on.
+units and the others still inform it. `rhat` is the maximum ordinary split
+R-hat across all sampled coordinates, including site EIRs, and fitted splits.
+Large values indicate non-convergence; numerical quadrature can create spurious
+modes. Posterior CSVs also include `rhat_rank`, ArviZ's rank-normalized R-hat.
+Each chain's draws are scored on their own and weighted by stacking on the
+training rows: `chains` measures predictive weight, not convergence.
+The incumbent directory records its source round and candidate in `provenance.json`.
 
 {board}
 

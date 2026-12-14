@@ -62,14 +62,10 @@ class Budget:
     win. `identified` is the KL, in nats, below which a parameter counts as not
     updated by the data.
 
-    Eight chains from jittered starts, *stacked* rather than pooled. This
-    posterior can have modes NUTS does not cross -- a site that fits about as
-    well at two transmission levels, each with its own immunity parameters --
-    and pooled, a score is a mixture weighted by how many chains happened to
-    land in each, while a pooled PSIS-LOO falls below every one of its own
-    chains'. Stacking (`combine_chains`, see `msinf.evaluate`) weights each
-    chain by how well it predicts the training rows, so a score depends on
-    which modes were found and not on how many chains found each. Chains run
+    Eight chains from jittered starts. Stacking (`combine_chains`, see
+    `msinf.evaluate`) weights each chain by training predictive performance.
+    It does not establish posterior convergence: high R-hat requires checking
+    numerical accuracy and mixing before interpreting posterior inference. Chains run
     one thread each, so more of them cost cores, not wall clock. Every draw is
     scored (`n_score_draws=None`) because each chain needs enough of its own
     for a leave-one-out.
@@ -182,6 +178,9 @@ class Posterior(Diagnostics):
        candidate's own parameters, in nats, on the unconstrained scale;
        `unidentified` counts those it did not move.
      * `max_r_hat`, `min_ess`, `min_ess_tail`, `n_divergent`, `mcmc_seconds`.
+       `rhat.<parameter>` includes every scalar coordinate, using ordinary split
+       R-hat; `rhat_rank.<parameter>` and `max_r_hat_rank` use ArviZ's rank method.
+       `<split>.posterior` is the complete per-coordinate CSV, including EIR and treatment.
 
     And unprefixed, across every split fitted: `rhat_max`, `ess_tail_min` and
     `divergences` are the worst of them rather than the average, since a

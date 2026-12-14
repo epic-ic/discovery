@@ -182,13 +182,16 @@ def test_a_candidates_directory_is_what_an_agent_needs_to_build_on_it(history, t
         "fitted_train.csv",
         "residuals.txt",
         "scores.json",
+        "provenance.json",
     }
     # blocks.py is in proposal.py's format: it splices back onto the incumbent
     from discovery.model import parse_blocks
 
     assert set(parse_blocks((best / "blocks.py").read_text())) == {"parameters", "curves"}
     posterior = pd.read_csv(best / "posterior.csv")
-    assert list(posterior["parameter"]) == ["b0"], "per-site and per-study vectors are left out"
+    assert list(posterior["parameter"]) == ["b0", "log_eir[0]"], "include training-site EIRs only"
+    assert {"rhat", "rhat_rank"} <= set(posterior.columns)
+    assert posterior.set_index("parameter").loc["log_eir[0]", "rhat"] > 2
     scores = json.loads((best / "scores.json").read_text())
     assert set(scores) <= set(feedback.TRAIN) | {"study.kl.b0"}
     assert (pack / "incumbent" / "residuals.txt").is_file()
@@ -273,3 +276,25 @@ def test_the_residuals_separate_the_mechanism_from_the_study_effect(history, tmp
     assert "0.8" in text.split("By stream and age band:")[1].split("By study:")[0]
     # each chain's weight beside the EIR it settled on
     assert "(0.40)" in text and "(0.60)" in text
+
+
+def test_feedback_records_the_latest_incumbents_origin(history, tmp_path):
+    write_round(history / "beat" / "r02", [(INCUMBENT, -2.0, True)])
+    pack = feedback.write([history], tmp_path / "pack", split=SPLIT, pictures=False)
+    provenance = json.loads((pack / "incumbent" / "provenance.json").read_text())
+    assert provenance["round"].endswith("beat/r02")
+    assert provenance["index"] == 0
+
+
+def test_old_incumbents_are_recognized_after_changing_quadrature():
+    import ast
+
+    from examples.malaria.quadrature import assignments
+
+    source = INCUMBENT
+    lines = source.splitlines(keepends=True)
+    for name, node in sorted(assignments(source).items(), key=lambda item: -item[1].lineno):
+        values = ast.literal_eval(node.value)[:10]
+        lines[node.lineno - 1:node.end_lineno] = [f"{name} = {values!r}\n"]
+    assert feedback.mechanism_digest("".join(lines)) in feedback.INCUMBENT_MECHANISMS
+    assert feedback.mechanism_digest(variant("changed mechanism")) not in feedback.INCUMBENT_MECHANISMS

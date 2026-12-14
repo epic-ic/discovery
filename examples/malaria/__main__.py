@@ -480,7 +480,7 @@ def table(evaluations, origin: dict[int, str], starts: set[int], splits: tuple[s
     the `elpd` column it qualifies: a lead smaller than about twice its error is
     not a lead, and on this fold that covers most of the gap between reasonable
     candidates. `chains` is how many chains' worth of stacking weight a score
-    rests on; `rhat` well above 1 beside it is a posterior with several modes.
+    rests on; `rhat` well above 1 indicates that the chains have not converged.
     """
     columns = [("from", None, "{:>8}")]
     columns += [(f"elpd/{kind[:5]}", f"posterior.{kind}.elpd_holdout", "{:>11.1f}") for kind in splits]
@@ -490,6 +490,7 @@ def table(evaluations, origin: dict[int, str], starts: set[int], splits: tuple[s
         ("kl_min", "posterior.kl_min", "{:>7.2f}"),
         ("unid", "posterior.unidentified", "{:>4.0f}"),
         ("rhat", "posterior.rhat_max", "{:>5.2f}"),
+        ("rank", "posterior.rhat_rank_max", "{:>5.2f}"),
         ("chains", f"posterior.{splits[-1]}.effective_chains", "{:>6.1f}"),
         ("ess_tail", "posterior.ess_tail_min", "{:>8.0f}"),
         ("div", "posterior.divergences", "{:>5.0f}"),
@@ -522,7 +523,7 @@ def table(evaluations, origin: dict[int, str], starts: set[int], splits: tuple[s
     return "\n".join(lines)
 
 
-def fit_record(settings: argparse.Namespace, splits: tuple[str, ...], budget: Budget) -> Path:
+def fit_record(settings: argparse.Namespace, splits: tuple[str, ...], budget: Budget, candidates=()) -> Path:
     """Write down how the round beside it was fitted, as `fit.json`.
 
     The report says what each candidate scored and not under what, and two rounds
@@ -530,6 +531,8 @@ def fit_record(settings: argparse.Namespace, splits: tuple[str, ...], budget: Bu
     split before it shows an agent anything -- another fold's training rows are
     this fold's held-out ones -- and `rounds` groups its table by both.
     """
+    from examples.malaria.quadrature import node_count
+
     path = settings.out / "fit.json"
     path.write_text(
         json.dumps(
@@ -544,6 +547,9 @@ def fit_record(settings: argparse.Namespace, splits: tuple[str, ...], budget: Bu
                 "seed": budget.seed,
                 "inc_max": budget.inc_max,
                 "scoring": SCORING,
+                "rhat_method": "split",
+                "rhat_rank_method": "rank",
+                "het_nodes_by_candidate": {str(index): node_count(model.source) for index, model in enumerate(candidates)},
                 "host": socket.gethostname(),
                 "fitted_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
             },
@@ -701,7 +707,7 @@ async def main(argv: list[str] | None = None) -> int:
     )
 
     report = write(evaluations, settings.out / "report.jsonl")
-    fit_record(settings, splits, budget)
+    fit_record(settings, splits, budget, candidates)
     print(f"\n{table(evaluations, origin, starts, splits)}\n\n* the models the search started from")
     print(f"report: {report}")
     return 0

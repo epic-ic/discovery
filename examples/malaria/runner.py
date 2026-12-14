@@ -32,6 +32,7 @@ a fit, and because their numbers are reported separately and never averaged.
 """
 
 import base64
+import csv
 import io
 import json
 import os
@@ -267,11 +268,8 @@ def fit(config: dict[str, Any]) -> dict[str, Any]:
         # Every chain starts near msinf's Griffin values for each site that has
         # one -- the scaffolding always, and whatever Griffin names a candidate
         # kept -- jittered per chain, and at the prior median for the rest.
-        # Shared starts keep candidates comparable with each other and with
-        # msinf's own fits. The jitter is what lets chains find more than one
-        # mode: NUTS does not cross between them, and chains that all start at
-        # one point fall into one basin and report an r-hat of 1. The chains
-        # are then weighted by stacking (`combine_chains`), not counted.
+        # Dispersed starts help expose poor mixing. Predictive stacking changes
+        # scoring weights; convergence diagnostics use every chain equally.
         init_strategy="griffin_jitter",
         prior_family=config["prior_family"],
         collect_warmup=True,
@@ -325,6 +323,8 @@ def fit(config: dict[str, Any]) -> dict[str, Any]:
     if size > config["max_parameters"]:
         raise ValueError(f"{size} candidate parameters is more than this example will fit")
     metrics["parameters"] = float(size)
+    if "GH_NODES" in namespace:
+        metrics["het_nodes"] = float(len(namespace["GH_NODES"]))
 
     # (iii) one fit per split, and every number and picture that fit has to say.
     artifacts: dict[str, str] = {}
@@ -375,6 +375,19 @@ def fit(config: dict[str, Any]) -> dict[str, Any]:
         # written from the FitResult already used for scoring, so archiving it
         # never triggers a second fit.
         fit_result = result.fit_result
+        if fit_result is not None and fit_result.draws_by_chain is not None:
+            from examples.malaria.convergence import posterior_summary
+
+            rows = posterior_summary(fit_result.draws_by_chain)
+            for row in rows:
+                for diagnostic in ("rhat", "rhat_rank"):
+                    metrics[f"{kind}.{diagnostic}.{row['parameter']}"] = row[diagnostic]
+            metrics[f"{kind}.max_r_hat_rank"] = float(np.nanmax([row["rhat_rank"] for row in rows]))
+            table = io.StringIO()
+            writer = csv.DictWriter(table, fieldnames=list(rows[0]))
+            writer.writeheader()
+            writer.writerows(rows)
+            artifacts[f"{kind}.posterior.csv"] = base64.b64encode(table.getvalue().encode()).decode()
         if fit_result is not None and kind not in archive:
             samples = fit_result.draws_by_chain or fit_result.draws
             payload = io.BytesIO()
@@ -411,6 +424,9 @@ def fit(config: dict[str, Any]) -> dict[str, Any]:
     # has not converged.
     with np.errstate(invalid="ignore"):
         metrics["rhat_max"] = float(np.nanmax(worst["rhat_max"]))
+        ranked = [metrics[f"{kind}.max_r_hat_rank"] for kind in config["splits"] if f"{kind}.max_r_hat_rank" in metrics]
+        if ranked:
+            metrics["rhat_rank_max"] = float(np.nanmax(ranked))
         metrics["ess_tail_min"] = float(np.nanmin(worst["ess_tail_min"]))
         metrics["divergences"] = float(np.nansum(worst["divergences"]))
         metrics["mcmc_seconds"] = float(np.nansum(worst["mcmc_seconds"]))

@@ -31,6 +31,7 @@ from examples.malaria import data, feedback
 from examples.malaria.__main__ import compare
 from examples.malaria.evaluation import METRICS, metrics, signed, verdict
 from examples.malaria.fit import scoring_of
+from examples.malaria.quadrature import node_count
 
 #: the folds a difference is shown on, in column order
 FOLDS = ("holdout", "train", "loo")
@@ -45,6 +46,7 @@ def group(row: dict) -> str:
     return (
         f"{meta['split']}, {meta['warmup']}+{meta['samples']} x {meta['chains']} chains, "
         f"{scored['combine_chains']}ed chains, {scored['loo']} LOO"
+        f", {node_count(row['source']) or 'unknown'}-node quadrature"
     )
 
 
